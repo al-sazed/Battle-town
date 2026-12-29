@@ -147,6 +147,7 @@ function queryDom(): Dom {
     scorecard: req<HTMLDivElement>('scorecard'),
     toast: req<HTMLDivElement>('toast'),
     toastKicker: req<HTMLParagraphElement>('toast-kicker'),
+    toastTitle: req<HTMLParagraphElement>('toast-title'),
     throwConsole: document.getElementById('throw-console'),
     aimRuler: req<HTMLDivElement>('aim-ruler'),
     aimMarker: req<HTMLSpanElement>('aim-marker'),
