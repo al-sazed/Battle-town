@@ -517,10 +517,6 @@ export class PlayerHands {
     const elbow = arm.elbow.getWorldPosition(new THREE.Vector3());
     const wrist = arm.wrist.getWorldPosition(new THREE.Vector3());
     const handRoot = arm.model.root.getWorldPosition(new THREE.Vector3());
-    const expectedWrist = arm.targetPosition.clone().add(
-      arm.bindWrist.clone().applyQuaternion(arm.targetQuaternion),
-    );
-
     const actualUpper = shoulder.distanceTo(elbow);
     const actualForearm = elbow.distanceTo(wrist);
     const stretch = Math.max(
