@@ -146,3 +146,6 @@ tests/                      Vitest suites
 - The identity — **Hearth Lanes**, Lane No. 3, est. 1962 — its editorial layout, palette (deep pine, cream paper, amber/brass, oak) and typography (**Fraunces** display serif + **DM Mono**, both SIL OFL via Fontsource) were designed from scratch. The hand models are the generic profiles from the [WebXR input profiles](https://github.com/immersive-web/webxr-input-profiles) project, MIT licensed; see `public/hands/LICENSE-webxr-input-profiles.md`.
 
 Built with [Three.js](https://threejs.org/) and [cannon-es](https://github.com/pmndrs/cannon-es). Fonts by [Fontsource](https://fontsource.org/).
+
+
+Thank you so much "ghostingdeternity" for your commit💙
