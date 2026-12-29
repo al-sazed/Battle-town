@@ -477,10 +477,10 @@ export class BowlingApp {
     this.scene.setDesiredCamera(this.scene.getFollowPose(this.aim, progress), false, 4.6);
 
     const ballDownfield = ball.position.z < LANE.deckEndZ + 0.08;
-    const quiet = this.ph.isQuiet(0.22);
+    const quiet = this.ph.isQuiet(0.28);
     const atPit = ball.position.z < LANE.pitEndZ + 0.15;
-    const settled = quiet && speed < 0.48 && (ballDownfield || this.rollElapsed > 0.55);
-    if ((atPit && quiet) || settled || (ballDownfield && inGutter && quiet) || this.rollElapsed > 7.5) {
+    const settled = quiet && speed < 0.58 && (ballDownfield || this.rollElapsed > 0.55);
+    if ((atPit && quiet) || settled || (ballDownfield && inGutter && quiet) || this.rollElapsed > 6.5) {
       this.finishRoll();
     }
     this.dirty = true;
