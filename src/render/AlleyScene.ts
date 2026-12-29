@@ -136,7 +136,6 @@ export class AlleyScene {
   private pinLifts = new Float32Array(PIN.count * LANE_SPAN.count);
   private sweepMode: 'full' | 'keep' = 'full';
   private railsGroup!: THREE.Group;
-  private railsEnabled = true;
   private decorGroup!: THREE.Group;
   private lowDetailGroup!: THREE.Group;
 
@@ -1030,8 +1029,6 @@ export class AlleyScene {
     const railCenterZ = (LANE.approachStartZ + LANE.deckEndZ) / 2;
     const railZStart = 0.34;
     const railZEnd = LANE.deckEndZ + 0.04;
-    const bumperLen = railZStart - railZEnd;
-
     // Shared textures (one lane look, used by every lane so the block reads
     // as a single alley).
     const laneTex = makeLaneWoodTexture();
@@ -1924,7 +1921,6 @@ export class AlleyScene {
 
   /** Show or hide the physical bumper rails. */
   setRails(enabled: boolean): void {
-    this.railsEnabled = enabled;
     if (this.railsGroup) this.railsGroup.visible = enabled;
   }
 
