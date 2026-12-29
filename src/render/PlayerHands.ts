@@ -16,7 +16,7 @@ const LEFT_HAND_ROLL = new THREE.Quaternion(0.6791, -0.4654, 0.4882, -0.2897).no
 const ARM_UP = new THREE.Vector3(0, 1, 0);
 
 const GRIP_POSE: HandPoseSpec = {
-  wrist: [4, -5, 7],
+  wrist: [2, -3, 4],
   index: { mc: 4, p1: 24, p2: 31, p3: 21, spread: 5 },
   middle: { mc: 5, p1: 29, p2: 37, p3: 24 },
   ring: { mc: 5, p1: 31, p2: 39, p3: 25 },
@@ -26,7 +26,7 @@ const GRIP_POSE: HandPoseSpec = {
 
 /** The support palm cups the lower-front quadrant with a soft finger curl. */
 const SUPPORT_GRIP_POSE: HandPoseSpec = {
-  wrist: [6, 8, -5],
+  wrist: [4, 6, -3],
   index: { mc: 1, p1: 24, p2: 31, p3: 20, spread: 2 },
   middle: { mc: 2, p1: 28, p2: 35, p3: 23 },
   ring: { mc: 2, p1: 30, p2: 36, p3: 24 },
@@ -278,16 +278,24 @@ export class PlayerHands {
     forearm.name = `forearm-${side}`;
     elbow.add(forearm);
 
+    // Carry the skin profile a little beyond the wrist pivot. The terminal
+    // taper sits under the imported palm's wrist cuff, hiding the hard
+    // forearm-to-hand seam while preserving a single smooth silhouette.
+    const wristBlend = 0.075;
     const forearmMesh = new THREE.Mesh(
-      this.makeLathe(forearmLength, [
+      this.makeLathe(forearmLength + wristBlend, [
         [0, 0],
-        [0.058, 0.035],
-        [0.061, 0.16],
-        [0.057, 0.36],
-        [0.048, 0.62],
-        [0.036, 0.91],
-        [0.031, 0.98],
-        [0, 1],
+        [0.054, 0.03],
+        [0.061, 0.14],
+        [0.058, 0.34],
+        [0.051, 0.58],
+        [0.045, 0.74],
+        [0.041, 0.82],
+        [0.038, forearmLength / (forearmLength + wristBlend)],
+        [0.035, 0.94],
+        [0.029, 1],
+        [0.020, 1.055],
+        [0, 1.07],
       ]),
       this.skinMat,
     );
