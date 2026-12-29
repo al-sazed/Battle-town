@@ -105,16 +105,12 @@
 
           <dl class="hud-stats" aria-live="polite">
             <div class="stat">
-              <dt>Lane</dt>
-              <dd id="hud-lane">2</dd>
-            </div>
-            <div class="stat">
               <dt>Frame</dt>
               <dd><span id="hud-frame">1</span><small>/10</small></dd>
             </div>
             <div class="stat">
               <dt>Ball</dt>
-              <dd id="hud-ball">1</dd>
+              <dd><span id="hud-ball">1</span></dd>
             </div>
             <div class="stat stat--score">
               <dt>Score</dt>
@@ -146,7 +142,7 @@
           <span class="toast-rule" aria-hidden="true"></span>
         </div>
 
-        <section id="throw-console" class="throw-console" aria-label="Throw controls">
+        <section class="throw-console" aria-label="Throw controls">
           <div class="console-block console-block--aim">
             <div class="console-head">
               <span class="console-label">Aim</span>
@@ -167,18 +163,15 @@
             <p class="console-hint" id="aim-hint"><kbd>A</kbd><kbd>D</kbd> or drag</p>
           </div>
 
-          <button id="btn-bowl" class="bowl-btn" type="button">
-            <span class="bowl-btn-main">Hold to swing</span>
-            <span class="bowl-btn-sub"><kbd>Space</kbd> release at the bottom</span>
-          </button>
+          <div class="console-divider" aria-hidden="true"></div>
 
           <div class="console-block console-block--power">
             <div class="console-head">
               <span class="console-label">Power</span>
-              <span class="console-value" id="power-value">—</span>
+              <span class="console-value" id="power-value">Hold to charge</span>
             </div>
             <div class="power-row">
-              <div class="power-meter" id="power-meter" role="meter" aria-label="Swing timing" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+              <div class="power-meter" id="power-meter" role="meter" aria-label="Throw power" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
                 <div class="power-ticks" aria-hidden="true">
                   <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
                 </div>
@@ -186,8 +179,14 @@
                 <div class="power-sweet" aria-hidden="true"></div>
                 <div class="power-knob" id="power-knob"></div>
               </div>
+              <button id="btn-bowl" class="bowl-btn" type="button">
+                <span class="bowl-btn-main">Hold to bowl</span>
+                <span class="bowl-btn-sub"><kbd>Space</kbd> release at the top</span>
+              </button>
             </div>
           </div>
+
+          <div class="console-divider" aria-hidden="true"></div>
 
           <div class="console-block console-block--hook">
             <div class="console-head">
@@ -205,6 +204,7 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7" /></svg>
               </button>
             </div>
+            <p class="console-hint"><kbd>Q</kbd><kbd>E</kbd> bend it late</p>
           </div>
         </section>
       </div>
@@ -227,7 +227,7 @@
           <div class="pause-keys" aria-hidden="true">
             <span><kbd>A</kbd><kbd>D</kbd> aim</span>
             <span><kbd>Q</kbd><kbd>E</kbd> hook</span>
-            <span><kbd>Space</kbd> swing &amp; release</span>
+            <span><kbd>Space</kbd> bowl</span>
           </div>
         </div>
       </section>
@@ -335,24 +335,6 @@
             <p class="field-note" id="quality-note"></p>
           </fieldset>
 
-          <fieldset class="field field--quality">
-            <legend>Lane rails</legend>
-            <div class="segmented" id="rails-group" role="radiogroup" aria-label="Lane rails">
-              <button type="button" class="segmented-btn" data-rails="bumpers" role="radio" aria-checked="false">Bumper rails</button>
-              <button type="button" class="segmented-btn" data-rails="gutters" role="radio" aria-checked="false">Open gutters</button>
-            </div>
-            <p class="field-note" id="rails-note"></p>
-          </fieldset>
-
-          <fieldset class="field field--quality">
-            <legend>Motion blur</legend>
-            <div class="segmented" id="blur-group" role="radiogroup" aria-label="Motion blur">
-              <button type="button" class="segmented-btn" data-blur="off" role="radio" aria-checked="false">Off</button>
-              <button type="button" class="segmented-btn" data-blur="subtle" role="radio" aria-checked="false">Subtle</button>
-            </div>
-            <p class="field-note">A soft speed smear on the swing and down-lane roll. Disabled on Low quality.</p>
-          </fieldset>
-
           <div class="field">
             <div class="field-head">
               <label for="set-sensitivity">Aim sensitivity</label>
@@ -363,7 +345,7 @@
           </div>
 
           <div class="drawer-foot">
-            <p class="drawer-tip">Tip: Low quality uses a smaller render buffer, fewer lamps and no real-time shadows. It still runs the same physics and pin action.</p>
+            <p class="drawer-tip">Tip: low quality uses a smaller render buffer, fewer lamps and no real-time shadows. It still runs the same physics.</p>
             <button id="btn-settings-done" class="btn btn--dark" type="button">Done</button>
           </div>
         </div>
@@ -393,15 +375,15 @@
             <li>
               <span class="how-num">02</span>
               <div>
-                <h3>Aim for the pocket — or the rail</h3>
-                <p>Between the headpin and the next pin is where strikes live. Shift your aim, or add a late <kbd>Q</kbd> / <kbd>E</kbd> hook. With the oak bumper rails in place, drag the amber line wide and the guide reflects off the rail: bank shots are real physics, right down to the spin. Switch to open gutters in Settings for a purist's lane. On a second ball, slide the line over to the pins still standing.</p>
+                <h3>Aim for the pocket</h3>
+                <p>Between the headpin and the next pin is where strikes live. Shift your aim a touch to the right or left, or add a late <kbd>Q</kbd> / <kbd>E</kbd> hook. On a second ball, slide the line over to the pins still standing to pick up the spare.</p>
               </div>
             </li>
             <li>
               <span class="how-num">03</span>
               <div>
-                <h3>Swing, then let go</h3>
-                <p>Hold <kbd>Space</kbd>, or press and hold <em>Hold to swing</em>, to start your backswing. The ball comes through in your hand — let go just as it passes the bottom of the swing for a lively, well-timed delivery. Release early and it falls short; cling on late and it pulls.</p>
+                <h3>Hold, then release</h3>
+                <p>Hold <kbd>Space</kbd>, or press and hold the <em>Hold to bowl</em> button. Power sweeps up and back down — let go around three-quarters for a lively pocket ball.</p>
               </div>
             </li>
             <li>
@@ -416,7 +398,7 @@
           <div class="key-grid" aria-hidden="true">
             <span><kbd>A</kbd><kbd>D</kbd></span><span>Aim</span>
             <span><kbd>Q</kbd><kbd>E</kbd></span><span>Hook</span>
-            <span><kbd>Space</kbd></span><span>Hold to swing, release at the bottom</span>
+            <span><kbd>Space</kbd></span><span>Charge &amp; throw</span>
             <span><kbd>Esc</kbd></span><span>Pause</span>
           </div>
 
