@@ -28,4 +28,5 @@ jobs:
       - name: Run physics and scoring tests
         run: npm test
       - name: Build production bundle
+        if: always()
         run: npm run build
