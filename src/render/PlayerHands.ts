@@ -304,14 +304,14 @@ export class PlayerHands {
     cuff.name = `knit-elbow-cuff-${side}`;
     cuff.position.y = 0.035;
     cuff.frustumCulled = false;
-    forearm.add(cuff);
+    elbow.add(cuff);
     for (let i = 0; i < 4; i++) {
       const ribGeo = new THREE.TorusGeometry(0.069 + i * 0.0005, 0.0022, 6, 24);
       ribGeo.rotateX(Math.PI / 2);
       const rib = new THREE.Mesh(ribGeo, this.cuffMat);
       rib.position.y = 0.009 + i * 0.017;
       rib.frustumCulled = false;
-      forearm.add(rib);
+      elbow.add(rib);
     }
 
     const wrist = new THREE.Group();
