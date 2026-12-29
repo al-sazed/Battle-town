@@ -29,11 +29,20 @@ const LEFT_HAND_ROLL = new THREE.Quaternion(0.6791, -0.4654, 0.4882, -0.2897).no
 
 /** Right hand in the ball: thumb + middle + ring sit in the holes, index and pinky wrap. */
 const GRIP_POSE: HandPoseSpec = {
-  index: { mc: 3, p1: 23, p2: 29, p3: 19, spread: 7 },
-  middle: { mc: 5, p1: 27, p2: 34, p3: 22 },
-  ring: { mc: 5, p1: 29, p2: 36, p3: 23 },
-  pinky: { mc: 3, p1: 29, p2: 33, p3: 21, spread: 9 },
-  thumb: { mc: [-13, 7, -11], p1: [0, 0, 0], p2: [0, 0, -8] },
+  index: { mc: 3, p1: 25, p2: 32, p3: 21, spread: 6 },
+  middle: { mc: 5, p1: 29, p2: 37, p3: 24 },
+  ring: { mc: 5, p1: 31, p2: 39, p3: 25 },
+  pinky: { mc: 3, p1: 30, p2: 36, p3: 23, spread: 8 },
+  thumb: { mc: [-15, 9, -13], p1: [0, 0, 0], p2: [0, 0, -8] },
+};
+
+/** The support hand cups the lower hemisphere instead of mirroring the hole grip. */
+const SUPPORT_GRIP_POSE: HandPoseSpec = {
+  index: { mc: 2, p1: 27, p2: 34, p3: 21, spread: 4 },
+  middle: { mc: 3, p1: 31, p2: 38, p3: 24 },
+  ring: { mc: 3, p1: 31, p2: 38, p3: 24 },
+  pinky: { mc: 2, p1: 28, p2: 34, p3: 22, spread: 5 },
+  thumb: { mc: [-17, 11, -12], p1: [0, 0, 0], p2: [0, 0, -5] },
 };
 
 /** Released hand: fingers relax open and fan out. */
@@ -83,10 +92,15 @@ export class PlayerHands {
 
   constructor() {
     const scenes = getHandScenes();
-    this.skinMat = new THREE.MeshStandardMaterial({
-      color: 0xcf9c75,
-      roughness: 0.64,
+    this.skinMat = new THREE.MeshPhysicalMaterial({
+      color: 0xc99574,
+      roughness: 0.58,
       metalness: 0,
+      clearcoat: 0.025,
+      clearcoatRoughness: 0.72,
+      sheen: 0.14,
+      sheenColor: new THREE.Color(0x98644f),
+      sheenRoughness: 0.82,
     });
     this.sleeveMat = new THREE.MeshStandardMaterial({
       color: 0x354a3d,
@@ -109,7 +123,7 @@ export class PlayerHands {
 
     this.right.applyPose(GRIP_POSE);
     this.computeHoles();
-    this.left.applyPose(GRIP_POSE);
+    this.left.applyPose(SUPPORT_GRIP_POSE);
     this.setVisible(false);
   }
 
@@ -158,9 +172,11 @@ export class PlayerHands {
     roll.position.set(wristX * 0.85, 0.425, wristZ);
     roll.rotation.z = skin.rotation.z;
 
-    const sleeveGeo = new THREE.CylinderGeometry(0.074, 0.061, 0.62, 16, 1, false);
+    // The sleeve continues beyond the camera's visible frustum. The cylinder
+    // stays capped, so there is no exposed hollow/open end when the arm moves.
+    const sleeveGeo = new THREE.CylinderGeometry(0.09, 0.061, 2.8, 24, 6, false);
     const sleeve = new THREE.Mesh(sleeveGeo, this.sleeveMat);
-    sleeve.position.set(wristX * 0.76, 0.74, wristZ);
+    sleeve.position.set(wristX * 0.76, 1.83, wristZ);
     sleeve.rotation.z = skin.rotation.z;
 
     for (const mesh of [skin, cuff, roll, sleeve]) {
@@ -208,7 +224,9 @@ export class PlayerHands {
     this.left.root.quaternion.copy(ballQuat).multiply(LEFT_HAND_ROLL);
     this.tmpVec.copy(LEFT_BALL_CENTER).applyQuaternion(this.left.root.quaternion);
     this.left.root.position.copy(ballPos).sub(this.tmpVec);
-    this.left.applyPose(blend > 0 ? blendPoseSpec(GRIP_POSE, BALANCE_POSE, blend) : GRIP_POSE);
+    this.left.applyPose(
+      blend > 0 ? blendPoseSpec(SUPPORT_GRIP_POSE, BALANCE_POSE, blend) : SUPPORT_GRIP_POSE,
+    );
   }
 
   /** World transform the left hand would have while cradling the ball. */
@@ -227,9 +245,9 @@ export class PlayerHands {
     this.left.root.position.copy(position);
     this.left.root.quaternion.copy(quaternion);
     const b = Math.max(0, Math.min(1, blend));
-    if (b <= 0.001) this.left.applyPose(GRIP_POSE);
+    if (b <= 0.001) this.left.applyPose(SUPPORT_GRIP_POSE);
     else if (b >= 0.999) this.left.applyPose(BALANCE_POSE);
-    else this.left.applyPose(blendPoseSpec(GRIP_POSE, BALANCE_POSE, b));
+    else this.left.applyPose(blendPoseSpec(SUPPORT_GRIP_POSE, BALANCE_POSE, b));
   }
 
   /** Free right hand: takes an explicit world transform and blends from grip to open. */
@@ -255,7 +273,7 @@ export class PlayerHands {
     if (style === 'rest') {
       this.left.applyPose(REST_POSE);
     } else {
-      this.left.applyPose(blendPoseSpec(GRIP_POSE, BALANCE_POSE, blend));
+      this.left.applyPose(blendPoseSpec(SUPPORT_GRIP_POSE, BALANCE_POSE, blend));
     }
   }
 
