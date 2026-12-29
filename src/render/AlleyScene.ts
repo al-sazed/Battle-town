@@ -54,9 +54,9 @@ export const RETURN = {
   spareZ: [1.82, 2.04, 2.26],
 } as const;
 
-/** Faster pinsetter and return beats keep the next delivery moving. */
-export const SWEEP_DURATION = 1.38;
-export const RETURN_DURATION = 0.9;
+/** Shorter pinsetter and return beats reduce downtime between deliveries. */
+export const SWEEP_DURATION = 1.14;
+export const RETURN_DURATION = 0.78;
 
 /** How far the pin table lifts standing pins clear of the sweeping rake. */
 export const PIN_LIFT_HEIGHT = 0.42;
