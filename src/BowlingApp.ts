@@ -203,7 +203,7 @@ function queryDom(): Dom {
     qualityButtons: Array.from(document.querySelectorAll<HTMLButtonElement>('#quality-group .segmented-btn')),
     qualityNote: req<HTMLParagraphElement>('quality-note'),
     railsButtons: Array.from(document.querySelectorAll<HTMLButtonElement>('#rails-group .segmented-btn')),
-    railsNote: document.getElementById('rails-note'),
+    railsNote: document.getElementById('rails-note') as HTMLParagraphElement | null,
     blurButtons: Array.from(document.querySelectorAll<HTMLButtonElement>('#blur-group .segmented-btn')),
     fatal: req<HTMLDivElement>('fatal'),
     srStatus: req<HTMLDivElement>('sr-status'),
@@ -535,7 +535,7 @@ export class BowlingApp {
         const u = clamp((this.swingT - SWING.topEnd) / (SWING.releaseT - SWING.topEnd), 0, 1);
         target = u * 0.95;
       } else if (this.phase === 'rolling') {
-        const ball = this.physics.ball;
+        const ball = this.ph.ball;
         const speed = ball.velocity.length();
         const fade = clamp((ball.position.z - (LANE.deckEndZ + 0.4)) / 4.5, 0, 1);
         target = clamp(speed / BALL.maxSpeed, 0, 1) * 0.9 * fade;
@@ -759,7 +759,7 @@ export class BowlingApp {
 
     this.el.hud.classList.add('has-thrown');
     this.el.hud.classList.add('is-busy');
-    this.scene.setAim(false, this.aim);
+    this.scene.setAim(false, this.aim, this.hook, this.isGutterRisk());
     this.ph.launchBall(speed, targetX, this.hook, {
       position: { x: this.relPos.x, y: launchY, z: this.relPos.z },
       quaternion: this.relQuat,
