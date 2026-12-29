@@ -54,9 +54,9 @@ export const RETURN = {
   spareZ: [1.82, 2.04, 2.26],
 } as const;
 
-/** Ball-return sweep timeline: pinsetter 1.86 s, ball return + pickup 1.25 s. */
-export const SWEEP_DURATION = 1.86;
-export const RETURN_DURATION = 1.25;
+/** Faster pinsetter and return beats keep the next delivery moving. */
+export const SWEEP_DURATION = 1.38;
+export const RETURN_DURATION = 0.9;
 
 /** How far the pin table lifts standing pins clear of the sweeping rake. */
 export const PIN_LIFT_HEIGHT = 0.42;
@@ -1695,12 +1695,13 @@ export class AlleyScene {
     const tex = makeBallTexture();
     this.worldTextures.push(tex);
     const mat = new THREE.MeshPhysicalMaterial({
+      color: 0xf4f5f5,
       map: tex,
-      roughness: 0.26,
-      metalness: 0.02,
-      clearcoat: 0.5,
-      clearcoatRoughness: 0.28,
-      envMapIntensity: 0.5,
+      roughness: 0.36,
+      metalness: 0.035,
+      clearcoat: 0.24,
+      clearcoatRoughness: 0.42,
+      envMapIntensity: 0.46,
     });
     const sphere = new THREE.Mesh(new THREE.SphereGeometry(BALL.radius, 36, 24), mat);
     sphere.castShadow = true;
@@ -1709,7 +1710,7 @@ export class AlleyScene {
 
     // Three small recessed wells: a thumb hole and two finger holes.
     const holeMat = new THREE.MeshStandardMaterial({ color: 0x080d0b, roughness: 0.98 });
-    const rimMat = new THREE.MeshStandardMaterial({ color: 0x38271b, roughness: 0.72 });
+    const rimMat = new THREE.MeshStandardMaterial({ color: 0x292e31, roughness: 0.78 });
     for (const holeDef of this.hands.holes) {
       const dir = holeDef.dir;
       const hole = new THREE.Mesh(
