@@ -462,6 +462,12 @@ export class AlleyScene {
     return this.laneIndex;
   }
 
+  /** Toggle the live first-person arm skeleton and bounds diagnostics. */
+  toggleHandsDebug(): void {
+    this.hands.toggleDebug();
+    if (this.firstPerson) this.applyCamera();
+  }
+
   /** Nudge the subtle breathing sway back awake after player input. */
   pulseSway(amount = 1): void {
     if (!this.firstPerson) return;
@@ -863,6 +869,8 @@ export class AlleyScene {
       this.camera.fov = this.camFov;
       this.camera.updateProjectionMatrix();
     }
+    this.camera.updateMatrixWorld(true);
+    if (this.firstPerson) this.hands.updateArmRig(this.camera);
   }
 
   // ===========================================================================
