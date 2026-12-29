@@ -278,24 +278,28 @@ export class PlayerHands {
     forearm.name = `forearm-${side}`;
     elbow.add(forearm);
 
-    // Carry the skin profile a little beyond the wrist pivot. The terminal
-    // taper sits under the imported palm's wrist cuff, hiding the hard
-    // forearm-to-hand seam while preserving a single smooth silhouette.
-    const wristBlend = 0.075;
+    // The WebXR hand mesh already contains the wrist: its wrist-weighted
+    // vertices extend only about 22 mm above the wrist pivot. Overlapping it
+    // by 75 mm buries the palm and makes the whole arm read as one tube.
+    // Keep the overlap inside that real wrist envelope and taper to a narrower
+    // 28 mm radius at the pivot, so the hand emerges from a natural wrist.
+    const wristBlend = 0.024;
+    const forearmLengthWithBlend = forearmLength + wristBlend;
+    const wristFraction = forearmLength / forearmLengthWithBlend;
     const forearmMesh = new THREE.Mesh(
-      this.makeLathe(forearmLength + wristBlend, [
+      this.makeLathe(forearmLengthWithBlend, [
         [0, 0],
-        [0.054, 0.03],
-        [0.061, 0.14],
+        [0.052, 0.03],
+        [0.060, 0.14],
         [0.058, 0.34],
-        [0.051, 0.58],
-        [0.045, 0.74],
-        [0.041, 0.82],
-        [0.038, forearmLength / (forearmLength + wristBlend)],
-        [0.035, 0.94],
-        [0.029, 1],
-        [0.020, 1.055],
-        [0, 1.07],
+        [0.052, 0.56],
+        [0.046, 0.72],
+        [0.039, 0.84],
+        [0.033, 0.91],
+        [0.028, wristFraction],
+        [0.024, (forearmLength + 0.007) / forearmLengthWithBlend],
+        [0.014, (forearmLength + 0.016) / forearmLengthWithBlend],
+        [0, 1],
       ]),
       this.skinMat,
     );
