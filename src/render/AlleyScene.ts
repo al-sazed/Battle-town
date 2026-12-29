@@ -217,8 +217,9 @@ export class AlleyScene {
     this.buildDecor();
     this.buildPins();
     this.hands = new PlayerHands();
-    this.scene.add(this.hands.root);
     this.buildBall();
+    // The hands are child nodes of the same holder transform as the ball.
+    this.ballGroup.add(this.hands.root);
     this.buildAimHelpers();
     this.buildSweeper();
     this.buildPinTable();
