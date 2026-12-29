@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BowlingPhysics } from '../src/physics/BowlingPhysics';
-import { LANE } from '../src/game/constants';
+import { LANE, LANE_SPAN, PIN_HOMES } from '../src/game/constants';
 
 interface RollOutcome {
   physics: BowlingPhysics;
@@ -18,7 +18,7 @@ function simulateRoll(
   maxSeconds = 9,
   rails = true,
 ): RollOutcome {
-  const physics = new BowlingPhysics(() => {}, { rails });
+  const physics = new BowlingPhysics(() => {}, 1, { rails });
   physics.launchBall(speed, aim, hook);
   let quietTime = 0;
   let settledAt = 0;
@@ -46,6 +46,21 @@ function simulateRoll(
 }
 
 describe('bowling physics', () => {
+  it('spawns a complete, correctly spaced rack on each of the three lanes', () => {
+    for (const laneIndex of [0, 1, 2]) {
+      const physics = new BowlingPhysics(() => {}, laneIndex);
+      expect(physics.pins).toHaveLength(10);
+      expect(physics.pins.every((pin) => pin.active && pin.standing)).toBe(true);
+
+      for (const home of PIN_HOMES) {
+        const pin = physics.pins.find((candidate) => candidate.num === home.num);
+        expect(pin).toBeDefined();
+        expect(pin!.x).toBeCloseTo(LANE_SPAN.centerX(laneIndex) + home.x, 5);
+        expect(pin!.z).toBeCloseTo(home.z, 5);
+      }
+    }
+  });
+
   it(
     'rolls a pocket ball into the rack with real pin action',
     () => {
@@ -72,9 +87,9 @@ describe('bowling physics', () => {
   it(
     'curves the ball when hook is applied',
     () => {
-      const straight = new BowlingPhysics(() => {});
+      const straight = new BowlingPhysics(() => {}, 1);
       straight.launchBall(8.2, 0.3, 0);
-      const hooked = new BowlingPhysics(() => {});
+      const hooked = new BowlingPhysics(() => {}, 1);
       hooked.launchBall(8.2, 0.3, -0.8);
       let straightX = 0;
       let hookedX = 0;

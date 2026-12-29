@@ -54,9 +54,9 @@ export const RETURN = {
   spareZ: [1.82, 2.04, 2.26],
 } as const;
 
-/** Ball-return sweep timeline: pinsetter 1.86 s, ball return + pickup 1.25 s. */
-export const SWEEP_DURATION = 1.86;
-export const RETURN_DURATION = 1.25;
+/** Shorter pinsetter and return beats reduce downtime between deliveries. */
+export const SWEEP_DURATION = 1.14;
+export const RETURN_DURATION = 0.78;
 
 /** How far the pin table lifts standing pins clear of the sweeping rake. */
 export const PIN_LIFT_HEIGHT = 0.42;
@@ -136,7 +136,6 @@ export class AlleyScene {
   private pinLifts = new Float32Array(PIN.count * LANE_SPAN.count);
   private sweepMode: 'full' | 'keep' = 'full';
   private railsGroup!: THREE.Group;
-  private railsEnabled = true;
   private decorGroup!: THREE.Group;
   private lowDetailGroup!: THREE.Group;
 
@@ -149,6 +148,8 @@ export class AlleyScene {
   private laneIndex = 1;
   private idleTime = 0;
   private swayEnergy = 0;
+  private impactEnergy = 0;
+  private impactTime = 0;
   /** Ball centre while held in the rigged hand (world space). */
   private readonly heldPos = new THREE.Vector3().copy(HOLD_POS);
   private readonly heldQuat = new THREE.Quaternion();
@@ -216,8 +217,9 @@ export class AlleyScene {
     this.buildDecor();
     this.buildPins();
     this.hands = new PlayerHands();
-    this.scene.add(this.hands.root);
     this.buildBall();
+    // The hands are child nodes of the same holder transform as the ball.
+    this.ballGroup.add(this.hands.root);
     this.buildAimHelpers();
     this.buildSweeper();
     this.buildPinTable();
@@ -460,10 +462,22 @@ export class AlleyScene {
     return this.laneIndex;
   }
 
+  /** Toggle the live first-person arm skeleton and bounds diagnostics. */
+  toggleHandsDebug(): void {
+    this.hands.toggleDebug();
+    if (this.firstPerson) this.applyCamera();
+  }
+
   /** Nudge the subtle breathing sway back awake after player input. */
   pulseSway(amount = 1): void {
     if (!this.firstPerson) return;
     this.swayEnergy = Math.max(this.swayEnergy, Math.min(1, amount));
+  }
+
+  /** A short, restrained camera impulse for a strong pin impact. */
+  pulseImpact(strength = 1): void {
+    this.impactEnergy = Math.max(this.impactEnergy, clamp01(strength));
+    this.impactTime = 0;
   }
 
   /** Current held-ball transform (the last pre-release pose for a throw). */
@@ -631,94 +645,97 @@ export class AlleyScene {
 
   /**
    * Ball-return animation. t in [0,1] over RETURN_DURATION:
-   * 0.00–0.42 the ball rolls out of the hooded portal to the cradle (hands wait);
-   * 0.42–0.66 the right hand reaches from its rest place and closes on the ball,
-   * while the left hand comes in under it to cradle;
-   * 0.66–0.80 both hands grip the ball in the cradle;
-   * 0.80–1.00 both hands lift the ball to address as the camera returns.
+   * 0.00–0.32 the ball rolls out of the portal to the return cradle;
+   * 0.32–0.66 it travels through the hidden channel to the bowler-side pickup;
+   * 0.66–0.82 both hands reach and close around the reachable ball;
+   * 0.82–1.00 both hands lift it to the address position.
    */
   setReturn(t: number, aim: number): void {
     this.swingAim = aim;
     const cx = LANE_SPAN.centerX(this.laneIndex);
-    const visible = this.firstPerson && t > 0.34;
-    this.hands.setVisible(visible);
-
-    const cradleY = RETURN.troughY + BALL.radius + 0.012;
-    _vA.set(RETURN.x, cradleY, 0.16); // inside the portal tunnel
-    _vB.set(RETURN.x, cradleY, RETURN.pickupZ);
-    const rollEnd = 0.42;
     const shift = aim * RELEASE.aimShiftX;
+    const rollEnd = 0.32;
+    const transferEnd = 0.66;
+    const liftStart = 0.82;
+    const cradleY = RETURN.troughY + BALL.radius + 0.012;
 
-    // The ball's cradle position (world space).
-    const cradlePos = _vF.set(RETURN.x, cradleY, RETURN.pickupZ);
+    // The ball first appears at the cabinet, then follows the hidden return
+    // channel to a reachable pickup point. Hands never stretch across the
+    // full distance to the ball-return cabinet.
+    _vA.set(RETURN.x, cradleY, 0.16);
+    _vB.set(RETURN.x, cradleY, RETURN.pickupZ);
+    _vC.set(cx + 0.14 + shift, 0.91, 1.08);
+    this.hands.setVisible(this.firstPerson && t >= transferEnd);
 
     if (t < rollEnd) {
       const u = clamp01(t / rollEnd);
-      const s = 1 - Math.pow(1 - u, 2.15);
-      this.returnPos.lerpVectors(_vA, _vB, s);
-      const dist = (RETURN.pickupZ - 0.16) * s;
-      _qA.setFromAxisAngle(_axisX, dist / BALL.radius);
+      const eased = 1 - Math.pow(1 - u, 2.15);
+      this.returnPos.lerpVectors(_vA, _vB, eased);
+      const travel = (RETURN.pickupZ - 0.16) * eased;
+      _qA.setFromAxisAngle(_axisX, travel / BALL.radius);
       this.returnQuat.copy(_qA).multiply(this.rigBaseQuat);
       this.placeHeldBall(this.returnPos, this.returnQuat);
-      if (t > 0.16) this.setDesiredCamera(this.getReturnPose(), false, 5.4);
-      if (visible) {
-        // Hands wait at their rest places while the ball returns.
-        const rightRest = new THREE.Vector3(RIGHT_REST_POS.x + shift + cx, RIGHT_REST_POS.y, RIGHT_REST_POS.z);
-        this.hands.setRightFree(rightRest, this.rigBaseQuat, 1);
-        const leftBalance = new THREE.Vector3(LEFT_BALANCE_POS.x + shift + cx, LEFT_BALANCE_POS.y, LEFT_BALANCE_POS.z);
-        this.hands.setLeftPose(leftBalance, this.leftBalanceQuat, 1);
-      }
-      this.pulseSway(0.5);
+      if (t > 0.12) this.setDesiredCamera(this.getReturnPose(), false, 5.4);
+      this.pulseSway(0.4);
       return;
     }
 
-    // Ball is in the cradle. The right hand reaches for it and closes its grip.
-    const reach = smoothstep(clamp01((t - rollEnd) / 0.24));
-    const grip = smoothstep(clamp01((t - 0.60) / 0.10));
-    const rightRest = new THREE.Vector3(RIGHT_REST_POS.x + shift + cx, RIGHT_REST_POS.y, RIGHT_REST_POS.z);
+    if (t < transferEnd) {
+      const u = smoothstep(clamp01((t - rollEnd) / (transferEnd - rollEnd)));
+      this.returnPos.lerpVectors(_vB, _vC, u);
+      this.returnPos.y += Math.sin(Math.PI * u) * 0.055;
+      _qA.setFromAxisAngle(_axisX, (RETURN.pickupZ - 0.16) / BALL.radius);
+      _qB.copy(_qA).multiply(this.rigBaseQuat);
+      this.heldQuat.slerpQuaternions(_qB, this.rigBaseQuat, u);
+      this.placeHeldBall(this.returnPos, this.heldQuat);
+      const trackingPose = this.getReturnPose();
+      trackingPose.target.copy(this.returnPos);
+      this.setDesiredCamera(trackingPose, false, 5.4);
+      this.pulseSway(0.4);
+      return;
+    }
 
-    // Where the right hand sits on the ball: mirrored from the held-ball maths.
-    _qA.copy(this.rigBaseQuat);
-    _vE.copy(RIGHT_BALL_CENTER).applyQuaternion(this.returnQuat);
-    const rightOnBall = _vA.copy(cradlePos).sub(_vE);
+    const reach = smoothstep(clamp01((t - transferEnd) / (liftStart - transferEnd)));
+    const rightRest = _vD.set(
+      RIGHT_REST_POS.x + shift + cx,
+      RIGHT_REST_POS.y,
+      RIGHT_REST_POS.z,
+    );
+    _vE.copy(RIGHT_BALL_CENTER).applyQuaternion(this.rigBaseQuat);
+    const rightOnBall = _vF.copy(_vC).sub(_vE);
 
-    if (t < 0.80) {
-      // Reach phase: the right hand travels from the side rest place to the ball.
-      const handPos = _vA.lerpVectors(rightRest, rightOnBall, reach);
-      const handQuat = _qB.copy(this.rigBaseQuat);
-      this.hands.setRightFree(handPos, handQuat, 1 - grip);
+    if (t < liftStart) {
+      const rightHandPos = _vA.lerpVectors(rightRest, rightOnBall, reach);
+      this.hands.setRightFree(rightHandPos, this.rigBaseQuat, 1 - reach);
 
-      // Left hand comes in under the ball to cradle it.
-      this.hands.getLeftHeldTransform(cradlePos, this.returnQuat, _vE, _qB);
-      const leftStart = new THREE.Vector3(LEFT_BALANCE_POS.x + shift + cx, LEFT_BALANCE_POS.y, LEFT_BALANCE_POS.z);
+      this.hands.getLeftHeldTransform(_vC, this.rigBaseQuat, _vE, _qB);
+      const leftStart = _vD.set(
+        LEFT_BALANCE_POS.x + shift + cx,
+        LEFT_BALANCE_POS.y,
+        LEFT_BALANCE_POS.z,
+      );
       _vF.copy(leftStart).lerp(_vE, reach);
-      this.hands.setLeftPose(_vF, _qB, reach);
-
-      this.placeHeldBall(cradlePos, this.returnQuat);
-      if (t > 0.55) this.setDesiredCamera(this.getReturnPose(), false, 5.4);
+      this.hands.setLeftPose(_vF, _qB, 1 - reach);
+      this.placeHeldBall(_vC, this.rigBaseQuat);
+      const trackingPose = this.getReturnPose();
+      trackingPose.target.copy(_vC);
+      this.setDesiredCamera(trackingPose, false, 5.2);
       this.pulseSway(0.5);
       return;
     }
 
-    // Grip established: lift both hands from the cradle to the address position.
-    _qA.setFromAxisAngle(_axisX, (RETURN.pickupZ - 0.16) / BALL.radius);
-    _qB.copy(_qA).multiply(this.rigBaseQuat);
-    _vC.set(HOLD_POS.x + shift + cx, HOLD_POS.y, HOLD_POS.z);
-    const s = easeInOut(clamp01((t - 0.80) / 0.20));
-    this.heldPos.lerpVectors(cradlePos, _vC, s);
-    this.heldPos.y += Math.sin(Math.PI * s) * 0.045;
-    this.heldQuat.slerpQuaternions(_qB, this.rigBaseQuat, smoothstep(s));
+    // Once both hands reach the ball, drive them from the same transform.
+    const lift = easeInOut(clamp01((t - liftStart) / (1 - liftStart)));
+    _vD.set(HOLD_POS.x + shift + cx, HOLD_POS.y, HOLD_POS.z);
+    this.heldPos.lerpVectors(_vC, _vD, lift);
+    this.heldPos.y += Math.sin(Math.PI * lift) * 0.04;
+    this.heldQuat.copy(this.rigBaseQuat);
     this.placeHeldBall(this.heldPos, this.heldQuat);
 
-    if (visible) {
-      this.hands.setRightHeld(this.heldPos, this.heldQuat, 0);
-      this.hands.getLeftHeldTransform(this.heldPos, this.heldQuat, _vE, _qB);
-      _vF.set(LEFT_BALANCE_POS.x + shift + cx, LEFT_BALANCE_POS.y, LEFT_BALANCE_POS.z);
-      _vE.lerp(_vF, 1 - s);
-      _qB.slerp(this.leftBalanceQuat, 1 - s);
-      this.hands.setLeftPose(_vE, _qB, 1 - s);
-    }
-    if (t >= 0.88) this.setDesiredCamera(this.getAimPose(aim), false, 5.2);
+    this.hands.setRightHeld(this.heldPos, this.heldQuat, 0);
+    this.hands.getLeftHeldTransform(this.heldPos, this.heldQuat, _vE, _qB);
+    this.hands.setLeftPose(_vE, _qB, 0);
+    this.setDesiredCamera(this.getAimPose(aim), false, 5.2);
     this.pulseSway(0.6);
   }
 
@@ -747,6 +764,9 @@ export class AlleyScene {
    */
   updateCamera(dt: number): boolean {
     let active = this.firstPerson ? this.stepPlayer(dt) : false;
+    this.impactTime += dt;
+    this.impactEnergy = Math.max(0, this.impactEnergy - dt * 3.2);
+    if (this.impactEnergy > 0.001) active = true;
     if (this.camSnap) {
       this.camSnap = false;
       this.applyCamera();
@@ -837,11 +857,20 @@ export class AlleyScene {
       _vA.x += Math.sin(t * 0.47 + 0.6) * 0.016 * e;
       _vA.y += Math.sin(t * 1.02 + 0.3) * 0.012 * e;
     }
+    if (this.impactEnergy > 0.001) {
+      const energy = this.impactEnergy;
+      const t = this.impactTime;
+      this.camera.position.x += Math.sin(t * 52) * 0.0065 * energy;
+      this.camera.position.y += Math.sin(t * 67) * 0.004 * energy;
+      _vA.x += Math.sin(t * 41 + 0.7) * 0.0045 * energy;
+    }
     this.camera.lookAt(_vA);
     if (Math.abs(this.camera.fov - this.camFov) > 0.001) {
       this.camera.fov = this.camFov;
       this.camera.updateProjectionMatrix();
     }
+    this.camera.updateMatrixWorld(true);
+    if (this.firstPerson) this.hands.updateArmRig(this.camera);
   }
 
   // ===========================================================================
@@ -1001,8 +1030,6 @@ export class AlleyScene {
     const railCenterZ = (LANE.approachStartZ + LANE.deckEndZ) / 2;
     const railZStart = 0.34;
     const railZEnd = LANE.deckEndZ + 0.04;
-    const bumperLen = railZStart - railZEnd;
-
     // Shared textures (one lane look, used by every lane so the block reads
     // as a single alley).
     const laneTex = makeLaneWoodTexture();
@@ -1628,7 +1655,7 @@ export class AlleyScene {
         this.pinSnapshots.push({
           x: cx + home.x,
           y: PIN_Y,
-          z: LANE.headPinZ,
+          z: home.z,
           qx: 0,
           qy: 0,
           qz: 0,
@@ -1674,37 +1701,43 @@ export class AlleyScene {
     const tex = makeBallTexture();
     this.worldTextures.push(tex);
     const mat = new THREE.MeshPhysicalMaterial({
+      color: 0xf4f5f5,
       map: tex,
-      roughness: 0.26,
-      metalness: 0.02,
-      clearcoat: 0.5,
-      clearcoatRoughness: 0.28,
-      envMapIntensity: 0.5,
+      roughness: 0.36,
+      metalness: 0.035,
+      clearcoat: 0.24,
+      clearcoatRoughness: 0.42,
+      envMapIntensity: 0.46,
     });
     const sphere = new THREE.Mesh(new THREE.SphereGeometry(BALL.radius, 36, 24), mat);
     sphere.castShadow = true;
     sphere.receiveShadow = false;
     this.ballGroup.add(sphere);
 
-    // Three finger holes placed exactly where the rigged thumb, middle and
-    // ring fingers enter the ball. Because the hand and ball share the same
-    // release orientation, the fingers stay seated in the holes through the
-    // whole swing and the holes spin naturally once the ball is rolling.
-    const holeMat = new THREE.MeshBasicMaterial({ color: 0x06100c });
-    const holeGeo = new THREE.CircleGeometry(1, 18);
-    const holeRimGeo = new THREE.RingGeometry(1.0, 1.28, 18);
-    const rimMat = new THREE.MeshBasicMaterial({ color: 0x2a120c });
+    // Three small recessed wells: a thumb hole and two finger holes.
+    const holeMat = new THREE.MeshStandardMaterial({ color: 0x080d0b, roughness: 0.98 });
+    const rimMat = new THREE.MeshStandardMaterial({ color: 0x292e31, roughness: 0.78 });
     for (const holeDef of this.hands.holes) {
       const dir = holeDef.dir;
-      const hole = new THREE.Mesh(holeGeo, holeMat);
-      hole.position.copy(dir).multiplyScalar(BALL.radius + 0.0009);
-      hole.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
-      hole.scale.setScalar(holeDef.radius);
+      const hole = new THREE.Mesh(
+        new THREE.CylinderGeometry(
+          holeDef.radius * 0.9,
+          holeDef.radius * 0.76,
+          0.012,
+          20,
+        ),
+        holeMat,
+      );
+      hole.position.copy(dir).multiplyScalar(BALL.radius - 0.004);
+      hole.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
       this.ballGroup.add(hole);
-      const rim = new THREE.Mesh(holeRimGeo, rimMat);
-      rim.position.copy(dir).multiplyScalar(BALL.radius + 0.0006);
-      rim.quaternion.copy(hole.quaternion);
-      rim.scale.setScalar(holeDef.radius);
+
+      const rim = new THREE.Mesh(
+        new THREE.TorusGeometry(holeDef.radius * 1.02, holeDef.radius * 0.12, 7, 20),
+        rimMat,
+      );
+      rim.position.copy(dir).multiplyScalar(BALL.radius + 0.00015);
+      rim.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
       this.ballGroup.add(rim);
     }
     this.ballGroup.position.set(0, BALL.radius, BALL.startZ);
@@ -1889,7 +1922,6 @@ export class AlleyScene {
 
   /** Show or hide the physical bumper rails. */
   setRails(enabled: boolean): void {
-    this.railsEnabled = enabled;
     if (this.railsGroup) this.railsGroup.visible = enabled;
   }
 

@@ -237,53 +237,57 @@ export function makePanelingTexture(): THREE.CanvasTexture {
 
 export function makeBallTexture(): THREE.CanvasTexture {
   const [canvas, ctx] = makeCanvas(512, 256);
-  const rand = rng(303);
+  const rand = rng(911);
+
+  // Dark graphite resin with only a small amount of cool tonal variation.
   const grad = ctx.createLinearGradient(0, 0, 0, 256);
-  grad.addColorStop(0, '#0b2b21');
-  grad.addColorStop(0.45, '#104535');
-  grad.addColorStop(1, '#071d17');
+  grad.addColorStop(0, '#292f33');
+  grad.addColorStop(0.46, '#202629');
+  grad.addColorStop(1, '#14191c');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 512, 256);
 
-  // Flowing resin ribbons.
-  const palette = ['#e0a253', '#f0c987', '#2e7259', '#1c5a45', '#c47a36', '#8fbfa0'];
-  for (let i = 0; i < 22; i++) {
+  // Very subdued resin flow: visible in grazing light, never a bright pattern.
+  const palette = ['#626b70', '#424b50', '#788187', '#30383d'];
+  for (let i = 0; i < 18; i++) {
     const color = palette[Math.floor(rand() * palette.length)];
     const yStart = rand() * 300 - 20;
-    const amp = 16 + rand() * 46;
-    const freq = 0.007 + rand() * 0.012;
+    const amp = 12 + rand() * 28;
+    const freq = 0.006 + rand() * 0.009;
     const phase = rand() * Math.PI * 2;
     ctx.strokeStyle = color;
-    ctx.globalAlpha = 0.12 + rand() * 0.3;
-    ctx.lineWidth = 2 + rand() * 16;
+    ctx.globalAlpha = 0.035 + rand() * 0.045;
+    ctx.lineWidth = 1.2 + rand() * 5.2;
     ctx.lineCap = 'round';
     ctx.beginPath();
     for (let x = -20; x <= 532; x += 10) {
-      const y = yStart + Math.sin(x * freq + phase) * amp + Math.sin(x * 0.024 + i) * 9;
+      const y = yStart + Math.sin(x * freq + phase) * amp + Math.sin(x * 0.021 + i) * 6;
       if (x === -20) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     }
     ctx.stroke();
   }
 
-  // Fine metallic flecks.
+  // Fine, low-contrast resin grain instead of metallic glitter.
   ctx.globalAlpha = 1;
-  for (let i = 0; i < 280; i++) {
+  for (let i = 0; i < 360; i++) {
     const x = rand() * 512;
     const y = rand() * 256;
-    const r = 0.4 + rand() * 1.3;
-    ctx.fillStyle = rand() > 0.35 ? 'rgba(244, 203, 138, 0.55)' : 'rgba(202, 235, 215, 0.3)';
+    const r = 0.3 + rand() * 0.8;
+    ctx.fillStyle = rand() > 0.5
+      ? 'rgba(178, 188, 193, 0.10)'
+      : 'rgba(5, 9, 12, 0.16)';
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // Polar darkening.
+  // Slightly darker poles keep the sphere from reading as a flat grey disk.
   const shade = ctx.createLinearGradient(0, 0, 0, 256);
-  shade.addColorStop(0, 'rgba(3, 12, 9, 0.5)');
-  shade.addColorStop(0.25, 'rgba(3, 12, 9, 0)');
-  shade.addColorStop(0.78, 'rgba(3, 12, 9, 0)');
-  shade.addColorStop(1, 'rgba(3, 12, 9, 0.5)');
+  shade.addColorStop(0, 'rgba(4, 7, 9, 0.42)');
+  shade.addColorStop(0.24, 'rgba(4, 7, 9, 0)');
+  shade.addColorStop(0.78, 'rgba(4, 7, 9, 0)');
+  shade.addColorStop(1, 'rgba(4, 7, 9, 0.42)');
   ctx.fillStyle = shade;
   ctx.fillRect(0, 0, 512, 256);
 

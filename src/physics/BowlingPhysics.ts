@@ -149,10 +149,60 @@ export class BowlingPhysics {
       });
     }
 
-    this.ball.addEventListener('collide', this.handleCollide as never);
-    for (const body of this.pinBodies) body.addEventListener('collide', this.handleCollide as never);
+    this.watchCollisions(this.ball);
+    for (const body of this.pinBodies) this.watchCollisions(body);
     this.resetBall();
     this.syncSnapshots();
+  }
+
+  private watchCollisions(source: CANNON.Body): void {
+    source.addEventListener(
+      'collide',
+      ((event: { body: CANNON.Body }) => this.handleCollide(source, event.body)) as never,
+    );
+  }
+
+  /** Collision events drive feedback only; Cannon keeps control of resolution. */
+  private handleCollide(source: CANNON.Body, other: CANNON.Body): void {
+    const a = this.tags.get(source.id);
+    const b = this.tags.get(other.id);
+    if (!a || !b) return;
+
+    const bothDynamic =
+      (a.type === 'ball' || a.type === 'pin') &&
+      (b.type === 'ball' || b.type === 'pin');
+    if (bothDynamic && source.id > other.id) return;
+
+    const relativeSpeed = Math.hypot(
+      source.velocity.x - other.velocity.x,
+      source.velocity.y - other.velocity.y,
+      source.velocity.z - other.velocity.z,
+    );
+    if (relativeSpeed < 0.22) return;
+
+    const pair = (x: BodyTag['type'], y: BodyTag['type']): boolean =>
+      (a.type === x && b.type === y) || (a.type === y && b.type === x);
+
+    let kind: ImpactKind | null = null;
+    if (pair('ball', 'pin')) kind = 'ball-pin';
+    else if (a.type === 'pin' && b.type === 'pin') kind = 'pin-pin';
+    else if (
+      pair('pin', 'lane') ||
+      pair('pin', 'gutter') ||
+      pair('pin', 'deck') ||
+      pair('pin', 'pit')
+    ) kind = 'pin-lane';
+    else if (pair('pin', 'wall') || pair('pin', 'bumper')) kind = 'pin-wall';
+    else if (pair('ball', 'wall')) kind = 'ball-wall';
+    else if (pair('ball', 'bumper')) kind = 'ball-bumper';
+
+    if (kind) {
+      this.onImpact({
+        kind,
+        strength: Math.min(relativeSpeed, 9),
+        pin: a.pin ?? b.pin,
+      });
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -457,10 +507,21 @@ export class BowlingPhysics {
 
   /** True when the ball has essentially settled. */
   isQuiet(threshold: number): boolean {
-    return (
-      this.ball.velocity.length() < threshold &&
-      this.ball.angularVelocity.length() < threshold * 0.5
-    );
+    if (
+      this.ball.velocity.length() >= threshold ||
+      this.ball.angularVelocity.length() >= threshold * 0.5
+    ) return false;
+
+    // A turn is not finished while any pin is still tumbling.
+    for (let i = 0; i < this.pinBodies.length; i++) {
+      if (!this.pinActiveFlags[i]) continue;
+      const pin = this.pinBodies[i];
+      if (
+        pin.velocity.length() >= threshold ||
+        pin.angularVelocity.length() >= threshold * 0.75
+      ) return false;
+    }
+    return true;
   }
 
   get isRolling(): boolean {
