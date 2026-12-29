@@ -17,8 +17,8 @@ type ChargingSource = 'key' | 'pointer';
 
 // Pinsetter timing (progress 0→1 over SWEEP_DURATION seconds). Times match
 // the mechanical beats staged in AlleyScene.setSweep.
-const SWEEP_CLEAR_AT = 0.42;
-const SWEEP_RACK_AT = 0.82;
+const SWEEP_CLEAR_AT = 0.36;
+const SWEEP_RACK_AT = 0.74;
 
 // Aiming feel.
 const AIM_KEY_RATE = 0.46;
@@ -476,10 +476,10 @@ export class BowlingApp {
     this.scene.setDesiredCamera(this.scene.getFollowPose(this.aim, progress), false, 4.6);
 
     const ballDownfield = ball.position.z < LANE.deckEndZ + 0.08;
-    const quiet = this.ph.isQuiet(0.13);
+    const quiet = this.ph.isQuiet(0.22);
     const atPit = ball.position.z < LANE.pitEndZ + 0.15;
-    const settled = quiet && speed < 0.35 && (ballDownfield || this.rollElapsed > 0.55);
-    if ((atPit && quiet) || settled || (ballDownfield && inGutter && quiet) || this.rollElapsed > 8) {
+    const settled = quiet && speed < 0.48 && (ballDownfield || this.rollElapsed > 0.55);
+    if ((atPit && quiet) || settled || (ballDownfield && inGutter && quiet) || this.rollElapsed > 7.5) {
       this.finishRoll();
     }
     this.dirty = true;
@@ -579,27 +579,27 @@ export class BowlingApp {
     }
   };
 
-  /** Keep all three physical racks and their visual instances on the same turn. */
-  private syncAllLaneRacks(): void {
-    const standing = this.ph.pins
-      .filter((pin) => pin.active && pin.standing)
-      .map((pin) => pin.num);
+  /**
+   * Refresh every lane's visual instances from that lane's own physics world.
+   * This is deliberately read-only with respect to rack state: a return on one
+   * lane must never reset, remove, or copy pins into either neighbouring lane.
+   */
+  private syncAllLaneVisuals(): void {
     const quats = new Float32Array(PIN.count * 4);
-
-    for (let lane = 0; lane < this.physics.length; lane++) {
-      const world = this.physics[lane];
-      if (lane !== this.activeLane) {
-        world.rackAllPins();
-        world.removeStandingPinsExcept(standing);
-      }
+    for (const world of this.physics) {
+      world.syncSnapshots();
       world.getPinQuaternions(quats);
-      this.scene.syncPins(world.pins, lane, quats);
+      this.scene.syncPins(world.pins, world.laneIndex, quats);
     }
   }
 
+  /** Sync only the active lane; the physics world is selected by activeLane. */
   private syncScenePins(): void {
-    this.ph.getPinQuaternions(this.quatBuffer);
-    this.scene.syncPins(this.ph.pins, this.activeLane, this.quatBuffer);
+    const laneIndex = this.activeLane;
+    const world = this.physics[laneIndex];
+    world.syncSnapshots();
+    world.getPinQuaternions(this.quatBuffer);
+    this.scene.syncPins(world.pins, laneIndex, this.quatBuffer);
   }
 
   private syncSceneBall(): void {
@@ -996,7 +996,7 @@ export class BowlingApp {
     this.hook = 0;
 
     this.ph.resetBall();
-    this.syncAllLaneRacks();
+    this.syncScenePins();
     this.scene.endReturn(this.aim);
 
     this.el.hud.classList.remove('is-busy');
@@ -1120,7 +1120,7 @@ export class BowlingApp {
     for (const world of this.physics) world.rackAllPins();
     this.activeLane = 1;
     this.scene.setActiveLane(1);
-    this.syncAllLaneRacks();
+    this.syncAllLaneVisuals();
     this.syncSceneBall();
     this.scene.setBallVisible(true);
 
@@ -1167,7 +1167,7 @@ export class BowlingApp {
     for (const world of this.physics) world.rackAllPins();
     this.scene.setFirstPerson(true);
     this.scene.setSweep(null);
-    this.syncAllLaneRacks();
+    this.syncAllLaneVisuals();
     this.scene.holdAtAddress(this.aim, true);
     this.scene.setAim(true, this.aim, this.hook, this.isGutterRisk());
     this.syncOverlays();
