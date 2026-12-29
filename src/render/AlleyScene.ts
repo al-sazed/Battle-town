@@ -1,6 +1,8 @@
 import * as THREE from 'three';
-import { BALL, LANE, PIN } from '../game/constants';
+import { BALL, BUMPER, LANE, LANE_SPAN, PIN, PIN_HOMES, RELEASE, SWING } from '../game/constants';
 import type { PinSnapshot } from '../physics/BowlingPhysics';
+import { predictTrajectory } from '../physics/BowlingPhysics';
+import { PlayerHands, RIGHT_BALL_CENTER } from './PlayerHands';
 import {
   makeApproachWoodTexture,
   makeBallTexture,
@@ -32,6 +34,7 @@ interface PinVisual {
   qw: number;
   active: boolean;
   fallen: boolean;
+  standing: boolean;
 }
 
 const ROOM_HALF = 4.55;
@@ -39,6 +42,31 @@ const WALL_Z_BACK = -17.05;
 const WALL_Z_FRONT = 5.9;
 const CEILING_Y = 4.65;
 const PIN_Y = PIN.com;
+
+/** Ball-return station (world metres) shared by decor, glance camera and return animation. */
+export const RETURN = {
+  x: 2.71,
+  centerZ: 1.2,
+  length: 2.3,
+  troughY: 0.655,
+  emergeZ: 0.34,
+  pickupZ: 1.3,
+  spareZ: [1.82, 2.04, 2.26],
+} as const;
+
+/** Ball-return sweep timeline: pinsetter 1.86 s, ball return + pickup 1.25 s. */
+export const SWEEP_DURATION = 1.86;
+export const RETURN_DURATION = 1.25;
+
+/** How far the pin table lifts standing pins clear of the sweeping rake. */
+export const PIN_LIFT_HEIGHT = 0.42;
+/** Ball release arm path key points in world space. */
+const HOLD_POS = new THREE.Vector3(0.21, 1.3, 1.6);
+const BACK_POS = new THREE.Vector3(0.27, 1.37, 1.8);
+const REL_POS = new THREE.Vector3(0.06, 0.142, 0.96);
+const FOLLOW_POS = new THREE.Vector3(0.02, 0.56, 0.62);
+const LEFT_BALANCE_POS = new THREE.Vector3(-0.36, 0.92, 1.52);
+const RIGHT_REST_POS = new THREE.Vector3(0.34, 0.92, 1.58);
 
 /**
  * The whole visible alley: geometry, procedural materials, lights, camera
@@ -96,18 +124,48 @@ export class AlleyScene {
 
   // Helpers
   private aimGroup!: THREE.Group;
-  private aimStrip!: THREE.Mesh;
+  private aimStrips: THREE.Mesh[] = [];
   private aimRing!: THREE.Mesh;
   private aimChevrons: THREE.Mesh[] = [];
   private aimRingMat!: THREE.MeshBasicMaterial;
   private aimStripMat!: THREE.MeshBasicMaterial;
   private sweeper!: THREE.Group;
   private sweepBarMat!: THREE.MeshStandardMaterial;
+  private pinTable!: THREE.Group;
+  private ghostMesh!: THREE.InstancedMesh;
+  private pinLifts = new Float32Array(PIN.count * LANE_SPAN.count);
+  private sweepMode: 'full' | 'keep' = 'full';
+  private railsGroup!: THREE.Group;
+  private railsEnabled = true;
   private decorGroup!: THREE.Group;
   private lowDetailGroup!: THREE.Group;
 
   private pinSnapshots: PinVisual[] = [];
-  private pinDropOffset = 0;
+
+  // First-person player
+  private hands!: PlayerHands;
+  private firstPerson = false;
+  /** Active lane index (0 = left, 1 = centre, 2 = right). */
+  private laneIndex = 1;
+  private idleTime = 0;
+  private swayEnergy = 0;
+  /** Ball centre while held in the rigged hand (world space). */
+  private readonly heldPos = new THREE.Vector3().copy(HOLD_POS);
+  private readonly heldQuat = new THREE.Quaternion();
+  private swingAim = 0;
+  private swingActive = false;
+  private followActive = false;
+  private followTime = 0;
+  private followReleaseT: number = SWING.releaseT;
+  private abortActive = false;
+  private abortTime = 0;
+  private readonly abortPos = new THREE.Vector3();
+  private readonly abortQuat = new THREE.Quaternion();
+  private readonly returnPos = new THREE.Vector3();
+  private readonly returnQuat = new THREE.Quaternion();
+  private readonly rigBaseQuat = new THREE.Quaternion();
+  private readonly leftBalanceQuat = new THREE.Quaternion();
+  private readonly rightRestQuat = new THREE.Quaternion();
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({
@@ -120,7 +178,7 @@ export class AlleyScene {
     this.dpr = Math.min(window.devicePixelRatio || 1, 3);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.toneMappingExposure = 1.0;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.shadowMap.enabled = false;
     this.renderer.setClearColor(0x07110d, 1);
@@ -133,16 +191,36 @@ export class AlleyScene {
     this.camPos.set(-2.7, 2.7, 4.3);
     this.camTarget.set(-2.2, 0.5, -10.5);
 
+    // Canonical hand axes: +X out of the back of the right hand, +Y up the
+    // forearm, +Z toward the pinky. Map that so the right palm rests on top of
+    // the ball, fingers point down-lane and the thumb sits toward the body's left.
+    this.rigBaseQuat.setFromRotationMatrix(
+      new THREE.Matrix4().makeBasis(
+        new THREE.Vector3(0, 1, 0),
+        new THREE.Vector3(0, 0, 1),
+        new THREE.Vector3(1, 0, 0),
+      ),
+    );
+    this.leftBalanceQuat
+      .copy(this.rigBaseQuat)
+      .premultiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.25, 0.35, -0.85)));
+    this.rightRestQuat
+      .copy(this.rigBaseQuat)
+      .premultiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(0.25, -0.2, -0.35)));
+
     this.buildLights();
     this.buildRoom();
-    this.buildLane();
+    this.buildLanes();
     this.buildPinSetter();
     this.buildPendants();
     this.buildDecor();
     this.buildPins();
+    this.hands = new PlayerHands();
+    this.scene.add(this.hands.root);
     this.buildBall();
     this.buildAimHelpers();
     this.buildSweeper();
+    this.buildPinTable();
 
     this.applyResolution();
     this.applyQualityState();
@@ -279,31 +357,48 @@ export class AlleyScene {
   }
 
   getAimPose(aim: number): CameraPose {
+    const cx = LANE_SPAN.centerX(this.laneIndex);
+    if (this.firstPerson) {
+      return {
+        pos: new THREE.Vector3(cx + aim * 0.16, 1.54, 2.52),
+        target: new THREE.Vector3(cx + aim * 0.5, -0.42, -8.8),
+        fov: this.compact ? 49 : 46,
+      };
+    }
     if (this.compact) {
       return {
-        pos: new THREE.Vector3(aim * 0.22, 2.46, 4.62),
-        target: new THREE.Vector3(aim * 0.8, 0.03, -9.2),
+        pos: new THREE.Vector3(cx + aim * 0.22, 2.46, 4.62),
+        target: new THREE.Vector3(cx + aim * 0.8, 0.03, -9.2),
         fov: 37,
       };
     }
     return {
-      pos: new THREE.Vector3(aim * 0.32, 2.3, 4.6),
-      target: new THREE.Vector3(aim * 0.8, 0.12, -10.0),
+      pos: new THREE.Vector3(cx + aim * 0.32, 2.3, 4.6),
+      target: new THREE.Vector3(cx + aim * 0.8, 0.12, -10.0),
       fov: 34,
     };
   }
 
   getFollowPose(aim: number, progress: number): CameraPose {
+    const cx = LANE_SPAN.centerX(this.laneIndex);
+    if (this.firstPerson) {
+      const t = smoothstep(clamp01(progress));
+      return {
+        pos: new THREE.Vector3(cx + aim * 0.13, 1.52 - 0.04 * t, 2.14 - 0.14 * t),
+        target: new THREE.Vector3(cx + aim * 0.46, 0.05, -9.4),
+        fov: this.compact ? 50 : 47,
+      };
+    }
     const aimPose = this.getAimPose(aim);
     const end = this.compact
       ? {
-          pos: new THREE.Vector3(aim * 0.26, 2.05, -7.75),
-          target: new THREE.Vector3(aim * 0.82, 0.46, -13.8),
+          pos: new THREE.Vector3(cx + aim * 0.26, 2.05, -7.75),
+          target: new THREE.Vector3(cx + aim * 0.82, 0.46, -13.8),
           fov: 38,
         }
       : {
-          pos: new THREE.Vector3(aim * 0.34, 1.92, -8.1),
-          target: new THREE.Vector3(aim * 0.82, 0.48, -14.15),
+          pos: new THREE.Vector3(cx + aim * 0.34, 1.92, -8.1),
+          target: new THREE.Vector3(cx + aim * 0.82, 0.48, -14.15),
           fov: 36,
         };
     const t = smoothstep(clamp01(progress));
@@ -312,6 +407,324 @@ export class AlleyScene {
       target: aimPose.target.lerp(end.target, t),
       fov: aimPose.fov + (end.fov - aimPose.fov) * t,
     };
+  }
+
+  /** Camera pose that watches the pinsetter work at the active lane. */
+  getSweepPose(): CameraPose {
+    const cx = LANE_SPAN.centerX(this.laneIndex);
+    if (this.compact) {
+      return {
+        pos: new THREE.Vector3(cx + 0.02, 1.72, -6.5),
+        target: new THREE.Vector3(cx, 0.5, -13.95),
+        fov: 39,
+      };
+    }
+    return {
+      pos: new THREE.Vector3(cx + 0.02, 1.62, -7.1),
+      target: new THREE.Vector3(cx, 0.48, -13.95),
+      fov: 34,
+    };
+  }
+
+  /** Camera pose that glances right toward the separate ball-return cabinet. */
+  getReturnPose(): CameraPose {
+    const cx = LANE_SPAN.centerX(this.laneIndex);
+    return {
+      pos: new THREE.Vector3(cx + 0.02, 1.52, 2.38),
+      target: new THREE.Vector3(RETURN.x - 0.08, 0.84, 0.86),
+      fov: this.compact ? 50 : 46,
+    };
+  }
+
+  // ---- First-person player rig -------------------------------------------
+
+  /** Start or stop the first-person presentation (hands + eye-level camera). */
+  setFirstPerson(on: boolean): void {
+    this.firstPerson = on;
+    this.swingActive = false;
+    this.followActive = false;
+    this.abortActive = false;
+    this.swayEnergy = on ? 1 : 0;
+    this.hands.setVisible(on);
+    if (!on) {
+      this.ballBlob.visible = true;
+    }
+  }
+
+  /** Switch the active lane (0 = left, 1 = centre, 2 = right). */
+  setActiveLane(index: number): void {
+    this.laneIndex = Math.max(0, Math.min(LANE_SPAN.count - 1, index));
+  }
+
+  getLaneIndex(): number {
+    return this.laneIndex;
+  }
+
+  /** Nudge the subtle breathing sway back awake after player input. */
+  pulseSway(amount = 1): void {
+    if (!this.firstPerson) return;
+    this.swayEnergy = Math.max(this.swayEnergy, Math.min(1, amount));
+  }
+
+  /** Current held-ball transform (the last pre-release pose for a throw). */
+  getHeldBall(outPos: THREE.Vector3, outQuat: THREE.Quaternion): void {
+    outPos.copy(this.heldPos);
+    outQuat.copy(this.heldQuat);
+  }
+
+  private sampleSwing(t: number, aim: number, outPos: THREE.Vector3, outQuat: THREE.Quaternion): void {
+    const cx = LANE_SPAN.centerX(this.laneIndex);
+    const shift = aim * RELEASE.aimShiftX;
+    _vA.set(HOLD_POS.x + shift + cx, HOLD_POS.y, HOLD_POS.z);
+    _vB.set(BACK_POS.x + shift + cx, BACK_POS.y, BACK_POS.z);
+    _vC.set(REL_POS.x + shift + cx, REL_POS.y, REL_POS.z);
+    _vD.set(FOLLOW_POS.x + shift + cx, FOLLOW_POS.y, FOLLOW_POS.z);
+    let tilt = 0;
+    if (t <= SWING.backEnd) {
+      const s = easeInOut(clamp01(t / SWING.backEnd));
+      outPos.lerpVectors(_vA, _vB, s);
+      outPos.y += Math.sin(Math.PI * s) * 0.022;
+      tilt = -0.26 * s;
+    } else if (t <= SWING.topEnd) {
+      outPos.copy(_vB);
+      tilt = -0.28;
+    } else if (t <= SWING.releaseT) {
+      const u = (t - SWING.topEnd) / (SWING.releaseT - SWING.topEnd);
+      const s = Math.pow(clamp01(u), 1.62);
+      outPos.lerpVectors(_vB, _vC, s);
+      // A little out-swing arc away from the hip.
+      outPos.x += Math.sin(Math.PI * s) * 0.035;
+      tilt = -0.28 + 0.86 * s;
+    } else if (t <= SWING.followEnd) {
+      const u = clamp01((t - SWING.releaseT) / (SWING.followEnd - SWING.releaseT));
+      const s = 1 - Math.pow(1 - u, 2);
+      outPos.lerpVectors(_vC, _vD, s);
+      outPos.x += Math.sin(Math.PI * s) * 0.02;
+      tilt = 0.58 - 0.5 * s;
+    } else {
+      outPos.copy(_vD);
+      tilt = 0.08;
+    }
+    _qA.setFromAxisAngle(_axisX, tilt);
+    outQuat.copy(_qA).multiply(this.rigBaseQuat);
+  }
+
+  private animateLeftSwingHand(t: number, aim: number): void {
+    this.hands.getLeftHeldTransform(this.heldPos, this.heldQuat, _vE, _qB);
+    const shift = aim * RELEASE.aimShiftX;
+    const cx = LANE_SPAN.centerX(this.laneIndex);
+    _vF.set(LEFT_BALANCE_POS.x + shift + cx, LEFT_BALANCE_POS.y, LEFT_BALANCE_POS.z);
+    const blend = smoothstep(clamp01((t - SWING.topEnd) / 0.22));
+    _vE.lerp(_vF, blend);
+    _qB.slerp(this.leftBalanceQuat, blend);
+    this.hands.setLeftPose(_vE, _qB, blend);
+  }
+
+  private placeHeldBall(pos: THREE.Vector3, quat: THREE.Quaternion): void {
+    this.ballGroup.position.copy(pos);
+    this.ballGroup.quaternion.copy(quat);
+    this.ballGroup.visible = true;
+    this.ballBlob.visible = false;
+  }
+
+  /** Put the ball and both hands at the address position. */
+  holdAtAddress(aim: number, snapCamera = false): void {
+    this.swingActive = false;
+    this.followActive = false;
+    this.abortActive = false;
+    this.swingAim = aim;
+    const cx = LANE_SPAN.centerX(this.laneIndex);
+    const shift = aim * RELEASE.aimShiftX;
+    this.heldPos.set(HOLD_POS.x + shift + cx, HOLD_POS.y, HOLD_POS.z);
+    this.heldQuat.copy(this.rigBaseQuat);
+    this.placeHeldBall(this.heldPos, this.heldQuat);
+    this.hands.setRightHeld(this.heldPos, this.heldQuat, 0);
+    this.hands.setLeftHeld(this.heldPos, this.heldQuat, 0);
+    if (this.firstPerson) this.setDesiredCamera(this.getAimPose(aim), snapCamera, 5.2);
+    this.pulseSway(1);
+  }
+
+  /** Begin a tactile swing at address. */
+  startSwing(aim: number): void {
+    this.swingAim = aim;
+    this.swingActive = true;
+    this.followActive = false;
+    this.abortActive = false;
+    this.setSwingTime(0, aim);
+  }
+
+  /** Pose the rig and eye camera for a point in the swing (seconds). */
+  setSwingTime(t: number, aim: number): void {
+    this.swingAim = aim;
+    this.swingActive = true;
+    this.sampleSwing(t, aim, this.heldPos, this.heldQuat);
+    this.hands.setRightHeld(this.heldPos, this.heldQuat, 0);
+    this.animateLeftSwingHand(t, aim);
+    this.placeHeldBall(this.heldPos, this.heldQuat);
+
+    // Eye camera: small rocking backswing, a step into the downswing, then the
+    // gaze dips with the ball before opening back up to watch the lane.
+    const base = this.getAimPose(aim);
+    const basePitch = Math.atan2(base.pos.y - base.target.y, base.pos.z - base.target.z);
+    let ez = base.pos.z;
+    let ex = base.pos.x;
+    let ey = base.pos.y;
+    let pitch = basePitch;
+    let fov = base.fov;
+    if (t <= SWING.backEnd) {
+      const s = easeInOut(clamp01(t / SWING.backEnd));
+      ez += 0.07 * s;
+      ex += 0.035 * s;
+      ey += 0.005 * s;
+      pitch += 0.03 * s;
+      fov += 1.2 * s;
+    } else if (t <= SWING.topEnd) {
+      ez += 0.07;
+      ex += 0.035;
+      ey += 0.005;
+      pitch += 0.03;
+      fov += 1.2;
+    } else if (t <= SWING.releaseT) {
+      const u = clamp01((t - SWING.topEnd) / (SWING.releaseT - SWING.topEnd));
+      const step = easeInOut(u);
+      ez = base.pos.z + 0.07 - 0.44 * step;
+      ex = base.pos.x + 0.035 * (1 - step) + 0.005 * step;
+      ey = base.pos.y + 0.005 - 0.095 * step;
+      if (u < 0.42) pitch = basePitch + 0.03 + 0.39 * easeInOut(u / 0.42);
+      else if (u < 0.82) pitch = basePitch + 0.42 + 0.02 * Math.sin((Math.PI * (u - 0.42)) / 0.4);
+      else pitch = basePitch + 0.42 - 0.32 * easeInOut((u - 0.82) / 0.18);
+      fov += 1.2 * (1 - step) + 2.2 * Math.sin(Math.PI * u);
+    } else {
+      const u = clamp01((t - SWING.releaseT) / (SWING.followEnd - SWING.releaseT));
+      const e = 1 - Math.pow(1 - u, 2);
+      ez = base.pos.z - 0.37 + 0.23 * e;
+      ex = base.pos.x + 0.005;
+      ey = base.pos.y - 0.09 + 0.06 * e;
+      pitch = basePitch + 0.1 * (1 - e);
+      fov += 1.5 * Math.sin(Math.PI * u);
+    }
+    _vA.set(ex, ey, ez);
+    _vB.set(aim * 0.5, ey - Math.tan(pitch) * 10, ez - 10);
+    this.setDesiredCamera({ pos: _vA.clone(), target: _vB.clone(), fov }, false, 9);
+    this.swayEnergy = Math.max(this.swayEnergy, 0.35);
+  }
+
+  /** Let go of the ball: the hand carries on into a natural follow-through. */
+  releaseSwing(aim: number, t: number): void {
+    this.swingAim = aim;
+    this.swingActive = false;
+    this.followActive = true;
+    this.followTime = 0;
+    this.followReleaseT = t;
+    this.pulseSway(0.6);
+  }
+
+  /** Abort a backswing before the release window and settle back at address. */
+  abortSwing(): void {
+    if (!this.swingActive) return;
+    this.swingActive = false;
+    this.abortActive = true;
+    this.abortTime = 0;
+    this.abortPos.copy(this.heldPos);
+    this.abortQuat.copy(this.heldQuat);
+  }
+
+  /**
+   * Ball-return animation. t in [0,1] over RETURN_DURATION:
+   * 0.00–0.42 the ball rolls out of the hooded portal to the cradle (hands wait);
+   * 0.42–0.66 the right hand reaches from its rest place and closes on the ball,
+   * while the left hand comes in under it to cradle;
+   * 0.66–0.80 both hands grip the ball in the cradle;
+   * 0.80–1.00 both hands lift the ball to address as the camera returns.
+   */
+  setReturn(t: number, aim: number): void {
+    this.swingAim = aim;
+    const cx = LANE_SPAN.centerX(this.laneIndex);
+    const visible = this.firstPerson && t > 0.34;
+    this.hands.setVisible(visible);
+
+    const cradleY = RETURN.troughY + BALL.radius + 0.012;
+    _vA.set(RETURN.x, cradleY, 0.16); // inside the portal tunnel
+    _vB.set(RETURN.x, cradleY, RETURN.pickupZ);
+    const rollEnd = 0.42;
+    const shift = aim * RELEASE.aimShiftX;
+
+    // The ball's cradle position (world space).
+    const cradlePos = _vF.set(RETURN.x, cradleY, RETURN.pickupZ);
+
+    if (t < rollEnd) {
+      const u = clamp01(t / rollEnd);
+      const s = 1 - Math.pow(1 - u, 2.15);
+      this.returnPos.lerpVectors(_vA, _vB, s);
+      const dist = (RETURN.pickupZ - 0.16) * s;
+      _qA.setFromAxisAngle(_axisX, dist / BALL.radius);
+      this.returnQuat.copy(_qA).multiply(this.rigBaseQuat);
+      this.placeHeldBall(this.returnPos, this.returnQuat);
+      if (t > 0.16) this.setDesiredCamera(this.getReturnPose(), false, 5.4);
+      if (visible) {
+        // Hands wait at their rest places while the ball returns.
+        const rightRest = new THREE.Vector3(RIGHT_REST_POS.x + shift + cx, RIGHT_REST_POS.y, RIGHT_REST_POS.z);
+        this.hands.setRightFree(rightRest, this.rigBaseQuat, 1);
+        const leftBalance = new THREE.Vector3(LEFT_BALANCE_POS.x + shift + cx, LEFT_BALANCE_POS.y, LEFT_BALANCE_POS.z);
+        this.hands.setLeftPose(leftBalance, this.leftBalanceQuat, 1);
+      }
+      this.pulseSway(0.5);
+      return;
+    }
+
+    // Ball is in the cradle. The right hand reaches for it and closes its grip.
+    const reach = smoothstep(clamp01((t - rollEnd) / 0.24));
+    const grip = smoothstep(clamp01((t - 0.60) / 0.10));
+    const rightRest = new THREE.Vector3(RIGHT_REST_POS.x + shift + cx, RIGHT_REST_POS.y, RIGHT_REST_POS.z);
+
+    // Where the right hand sits on the ball: mirrored from the held-ball maths.
+    _qA.copy(this.rigBaseQuat);
+    _vE.copy(RIGHT_BALL_CENTER).applyQuaternion(this.returnQuat);
+    const rightOnBall = _vA.copy(cradlePos).sub(_vE);
+
+    if (t < 0.80) {
+      // Reach phase: the right hand travels from the side rest place to the ball.
+      const handPos = _vA.lerpVectors(rightRest, rightOnBall, reach);
+      const handQuat = _qB.copy(this.rigBaseQuat);
+      this.hands.setRightFree(handPos, handQuat, 1 - grip);
+
+      // Left hand comes in under the ball to cradle it.
+      this.hands.getLeftHeldTransform(cradlePos, this.returnQuat, _vE, _qB);
+      const leftStart = new THREE.Vector3(LEFT_BALANCE_POS.x + shift + cx, LEFT_BALANCE_POS.y, LEFT_BALANCE_POS.z);
+      _vF.copy(leftStart).lerp(_vE, reach);
+      this.hands.setLeftPose(_vF, _qB, reach);
+
+      this.placeHeldBall(cradlePos, this.returnQuat);
+      if (t > 0.55) this.setDesiredCamera(this.getReturnPose(), false, 5.4);
+      this.pulseSway(0.5);
+      return;
+    }
+
+    // Grip established: lift both hands from the cradle to the address position.
+    _qA.setFromAxisAngle(_axisX, (RETURN.pickupZ - 0.16) / BALL.radius);
+    _qB.copy(_qA).multiply(this.rigBaseQuat);
+    _vC.set(HOLD_POS.x + shift + cx, HOLD_POS.y, HOLD_POS.z);
+    const s = easeInOut(clamp01((t - 0.80) / 0.20));
+    this.heldPos.lerpVectors(cradlePos, _vC, s);
+    this.heldPos.y += Math.sin(Math.PI * s) * 0.045;
+    this.heldQuat.slerpQuaternions(_qB, this.rigBaseQuat, smoothstep(s));
+    this.placeHeldBall(this.heldPos, this.heldQuat);
+
+    if (visible) {
+      this.hands.setRightHeld(this.heldPos, this.heldQuat, 0);
+      this.hands.getLeftHeldTransform(this.heldPos, this.heldQuat, _vE, _qB);
+      _vF.set(LEFT_BALANCE_POS.x + shift + cx, LEFT_BALANCE_POS.y, LEFT_BALANCE_POS.z);
+      _vE.lerp(_vF, 1 - s);
+      _qB.slerp(this.leftBalanceQuat, 1 - s);
+      this.hands.setLeftPose(_vE, _qB, 1 - s);
+    }
+    if (t >= 0.88) this.setDesiredCamera(this.getAimPose(aim), false, 5.2);
+    this.pulseSway(0.6);
+  }
+
+  /** Finish the return with the ball settled in the hands at address. */
+  endReturn(aim: number): void {
+    this.holdAtAddress(aim, false);
   }
 
   setDesiredCamera(pose: CameraPose, snap = false, stiffness = 4.4): void {
@@ -328,10 +741,15 @@ export class AlleyScene {
     }
   }
 
-  /** Advance the damped camera move. Returns true while still in motion. */
+  /**
+   * Advance the damped camera and first-person animation. Returns true while
+   * anything is still moving so the render loop can sleep when idle.
+   */
   updateCamera(dt: number): boolean {
+    let active = this.firstPerson ? this.stepPlayer(dt) : false;
     if (this.camSnap) {
       this.camSnap = false;
+      this.applyCamera();
       return true;
     }
     const alpha = 1 - Math.exp(-this.camStiffness * Math.min(dt, 0.05));
@@ -347,13 +765,79 @@ export class AlleyScene {
       this.camTarget.copy(this.desiredTarget);
       this.camFov = this.desiredFov;
     }
+    if (this.firstPerson && this.swayEnergy > 0.0005) active = true;
     this.applyCamera();
-    return moved;
+    return moved || active;
+  }
+
+  /** Advance breathing sway, follow-through and backswing-abort poses. */
+  private stepPlayer(dt: number): boolean {
+    const cx = LANE_SPAN.centerX(this.laneIndex);
+    this.idleTime += dt;
+    this.swayEnergy = Math.max(0, this.swayEnergy - dt * 0.34);
+    let active = this.swayEnergy > 0.0005;
+    if (this.swayEnergy <= 0.0005) this.swayEnergy = 0;
+
+    if (this.followActive) {
+      this.followTime += dt;
+      const t = this.followReleaseT + this.followTime;
+      const open = clamp01(this.followTime / 0.14);
+      this.sampleSwing(t, this.swingAim, _vA, _qA);
+      if (t < SWING.followEnd) {
+        this.hands.setRightHeld(_vA, _qA, open);
+        this.animateLeftSwingHand(t, this.swingAim);
+      } else {
+        const k = clamp01((t - SWING.followEnd) / 0.36);
+        const s = smoothstep(k);
+        _vB.set(RIGHT_REST_POS.x + this.swingAim * RELEASE.aimShiftX + cx, RIGHT_REST_POS.y, RIGHT_REST_POS.z);
+        _vA.lerp(_vB, s);
+        _qA.slerp(this.rightRestQuat, s);
+        this.hands.setRightHeld(_vA, _qA, 1);
+        _vC.set(LEFT_BALANCE_POS.x + this.swingAim * RELEASE.aimShiftX + cx, LEFT_BALANCE_POS.y, LEFT_BALANCE_POS.z);
+        this.hands.setLeftPose(_vC, this.leftBalanceQuat, 1);
+        if (k >= 1) {
+          this.followActive = false;
+          void this.hands.setRightRest(_vA, _qA);
+        }
+      }
+      active = true;
+    }
+
+    if (this.abortActive) {
+      this.abortTime += dt;
+      const u = clamp01(this.abortTime / 0.26);
+      const s = u * u * (3 - 2 * u);
+      _vA.set(HOLD_POS.x + this.swingAim * RELEASE.aimShiftX + cx, HOLD_POS.y, HOLD_POS.z);
+      this.heldPos.lerpVectors(this.abortPos, _vA, s);
+      this.heldQuat.slerpQuaternions(this.abortQuat, this.rigBaseQuat, s);
+      this.placeHeldBall(this.heldPos, this.heldQuat);
+      this.hands.setRightHeld(this.heldPos, this.heldQuat, 0);
+      this.hands.getLeftHeldTransform(this.heldPos, this.heldQuat, _vB, _qB);
+      _vC.set(LEFT_BALANCE_POS.x + this.swingAim * RELEASE.aimShiftX + cx, LEFT_BALANCE_POS.y, LEFT_BALANCE_POS.z);
+      _vB.lerp(_vC, 1 - s);
+      _qB.slerp(this.leftBalanceQuat, 1 - s);
+      this.hands.setLeftPose(_vB, _qB, 1 - s);
+      if (u >= 1) this.abortActive = false;
+      active = true;
+    }
+    return active;
   }
 
   private applyCamera(): void {
     this.camera.position.copy(this.camPos);
-    this.camera.lookAt(this.camTarget);
+    _vA.copy(this.camTarget);
+    if (this.firstPerson && this.swayEnergy > 0) {
+      // Very small breathing / weight-shift sway, in metres and radians-scale
+      // target offsets. It fades out after a few idle seconds so the scene can
+      // stop drawing when untouched.
+      const e = this.swayEnergy;
+      const t = this.idleTime;
+      this.camera.position.x += Math.sin(t * 0.82) * 0.0045 * e + Math.sin(t * 0.31) * 0.003 * e;
+      this.camera.position.y += Math.sin(t * 1.22) * 0.0038 * e;
+      _vA.x += Math.sin(t * 0.47 + 0.6) * 0.016 * e;
+      _vA.y += Math.sin(t * 1.02 + 0.3) * 0.012 * e;
+    }
+    this.camera.lookAt(_vA);
     if (Math.abs(this.camera.fov - this.camFov) > 0.001) {
       this.camera.fov = this.camFov;
       this.camera.updateProjectionMatrix();
@@ -510,11 +994,17 @@ export class AlleyScene {
   // Lane, gutters, markings, pit
   // ===========================================================================
 
-  private buildLane(): void {
+  private buildLanes(): void {
     const laneLen = LANE.foulZ - LANE.deckEndZ;
     const laneCenterZ = (LANE.foulZ + LANE.deckEndZ) / 2;
+    const railLen = LANE.approachStartZ - LANE.deckEndZ;
+    const railCenterZ = (LANE.approachStartZ + LANE.deckEndZ) / 2;
+    const railZStart = 0.34;
+    const railZEnd = LANE.deckEndZ + 0.04;
+    const bumperLen = railZStart - railZEnd;
 
-    // Invisible physical lane is described by these visual slabs.
+    // Shared textures (one lane look, used by every lane so the block reads
+    // as a single alley).
     const laneTex = makeLaneWoodTexture();
     laneTex.repeat.set(1, 1.02);
     laneTex.offset.set(0, 0.005);
@@ -525,19 +1015,6 @@ export class AlleyScene {
       roughness: 0.28,
       metalness: 0.0,
     });
-    const lane = new THREE.Mesh(new THREE.PlaneGeometry(LANE.halfWidth * 2, laneLen), laneMat);
-    lane.rotation.x = -Math.PI / 2;
-    lane.position.set(0, 0.001, laneCenterZ);
-    lane.receiveShadow = true;
-    this.scene.add(lane);
-
-    // Thick dark bed under the lane so the lane reads as a real built object.
-    const laneBed = this.box(LANE.halfWidth * 2 + 0.04, 0.18, laneLen, this.std({ color: 0x2b1a10, roughness: 0.75 }), 0, -0.1, laneCenterZ, {
-      receive: false,
-    });
-    this.scene.add(laneBed);
-
-    // Pin deck insert: a little lighter, smoother, and visibly separate.
     const deckTex = laneTex.clone();
     deckTex.repeat.set(0.92, 0.094);
     deckTex.offset.set(0.04, 0.02);
@@ -545,64 +1022,14 @@ export class AlleyScene {
     this.worldTextures.push(deckTex);
     const deckMat = this.std({ map: deckTex, color: 0xfff6e5, roughness: 0.24 });
     const deckLen = 1.36;
-    const deck = new THREE.Mesh(new THREE.PlaneGeometry(0.955, deckLen), deckMat);
-    deck.rotation.x = -Math.PI / 2;
-    deck.position.set(0, 0.004, LANE.headPinZ - 0.47);
-    deck.receiveShadow = true;
-    this.scene.add(deck);
-    const deckEdge = this.std({ color: 0x412716, roughness: 0.55 });
-    this.scene.add(this.box(0.007, 0.002, deckLen, deckEdge, -0.478, 0.0055, LANE.headPinZ - 0.47, { receive: false }));
-    this.scene.add(this.box(0.007, 0.002, deckLen, deckEdge, 0.478, 0.0055, LANE.headPinZ - 0.47, { receive: false }));
-    this.scene.add(this.box(0.963, 0.002, 0.008, deckEdge, 0, 0.0055, LANE.headPinZ + 0.21, { receive: false }));
-
-    // Gutters: deep, dark and slightly glossy.
     const gutterMat = this.std({ color: 0x15120f, roughness: 0.34, metalness: 0.25 });
-    const gutterCenterX = LANE.halfWidth + LANE.gutterWidth / 2;
-    for (const side of [-1, 1]) {
-      this.scene.add(
-        this.box(
-          LANE.gutterWidth,
-          0.12,
-          laneLen,
-          gutterMat,
-          side * gutterCenterX,
-          LANE.gutterTopY - 0.06,
-          laneCenterZ,
-          { receive: true },
-        ),
-      );
-      // Dark inner face between lane edge and gutter bed.
-      this.scene.add(
-        this.box(0.016, 0.19, laneLen, gutterMat, side * (LANE.halfWidth + 0.008), -0.085, laneCenterZ, {
-          receive: false,
-        }),
-      );
-    }
-
-    // Kickbacks / outer rails with a warm capping strip.
     const railMat = this.std({ color: 0x3a2214, roughness: 0.5 });
     const capMat = this.std({ color: 0x6b4529, roughness: 0.46 });
-    const railLen = LANE.approachStartZ - LANE.deckEndZ;
-    const railCenterZ = (LANE.approachStartZ + LANE.deckEndZ) / 2;
-    for (const side of [-1, 1]) {
-      const x = side * (LANE.outerWallX + 0.036);
-      this.scene.add(this.box(0.072, 0.44, railLen, railMat, x, 0.0, railCenterZ));
-      this.scene.add(this.box(0.092, 0.045, railLen + 0.04, capMat, x, 0.235, railCenterZ));
-      // A slim aged-brass line under the cap.
-      this.scene.add(
-        this.box(0.076, 0.014, railLen, this.std({ color: 0x8f683a, roughness: 0.35, metalness: 0.55 }), x, 0.19, railCenterZ, {
-          receive: false,
-        }),
-      );
-    }
+    const brassLine = this.std({ color: 0x8f683a, roughness: 0.35, metalness: 0.55 });
+    const markingMat = this.std({ color: 0x4a2a15, roughness: 0.48 });
+    const deckEdge = this.std({ color: 0x412716, roughness: 0.55 });
 
-    // Foul line.
-    const foul = this.box(LANE.halfWidth * 2, 0.002, 0.032, this.std({ color: 0x6f2c1f, roughness: 0.5 }), 0, 0.006, -0.035, {
-      receive: false,
-    });
-    this.scene.add(foul);
-
-    // Seven approach arrows arranged as a chevron pointing at the pins.
+    // Marking geometry, built once and instanced per lane.
     const arrowShape = new THREE.Shape();
     arrowShape.moveTo(-0.026, 0);
     arrowShape.lineTo(0.026, 0);
@@ -611,36 +1038,152 @@ export class AlleyScene {
     const arrowGeo = new THREE.ShapeGeometry(arrowShape);
     arrowGeo.rotateX(-Math.PI / 2);
     arrowGeo.translate(0, 0.0075, 0);
-    const markingMat = this.std({ color: 0x4a2a15, roughness: 0.48 });
-    const arrows = new THREE.InstancedMesh(arrowGeo, markingMat, 7);
-    for (let k = -3; k <= 3; k++) {
-      this.tempObj.position.set(k * 0.108, 0, -5.12 + Math.abs(k) * 0.36);
-      this.tempObj.rotation.set(0, 0, 0);
-      this.tempObj.scale.set(1, 1, 1);
-      this.tempObj.updateMatrix();
-      arrows.setMatrixAt(k + 3, this.tempObj.matrix);
-    }
-    arrows.instanceMatrix.needsUpdate = true;
-    arrows.frustumCulled = false;
-    this.scene.add(arrows);
-
-    // Approach dots.
     const dotGeo = new THREE.CircleGeometry(0.0115, 12);
     dotGeo.rotateX(-Math.PI / 2);
     dotGeo.translate(0, 0.0075, 0);
-    const dots = new THREE.InstancedMesh(dotGeo, markingMat, 7);
-    for (let k = -3; k <= 3; k++) {
-      this.tempObj.position.set(k * 0.132, 0, -2.25);
-      this.tempObj.updateMatrix();
-      dots.setMatrixAt(k + 3, this.tempObj.matrix);
-    }
-    dots.instanceMatrix.needsUpdate = true;
-    dots.frustumCulled = false;
-    this.scene.add(dots);
 
-    // Pit: dark falling-off place under the pinsetter.
+    // Outermost kickback wall of the block, for the side floor areas.
+    const outermost = LANE_SPAN.outerWallX(LANE_SPAN.count - 1);
+
+    // Side floors: the approach runs wall to wall outside the outer kickbacks.
+    const sideFloorTex = makeApproachWoodTexture();
+    sideFloorTex.repeat.set(4.6, 5.5);
+    sideFloorTex.offset.set(0.2, 0.3);
+    sideFloorTex.needsUpdate = true;
+    this.worldTextures.push(sideFloorTex);
+    const sideFloorMat = this.std({ map: sideFloorTex, color: 0x6f5039, roughness: 0.66 });
+    for (const side of [-1, 1]) {
+      const w = ROOM_HALF - outermost - 0.06;
+      const sf = new THREE.Mesh(new THREE.PlaneGeometry(w, 19.6), sideFloorMat);
+      sf.rotation.x = -Math.PI / 2;
+      sf.position.set(side * (outermost + 0.06 + w / 2), -0.02, -6.65);
+      sf.receiveShadow = true;
+      this.scene.add(sf);
+    }
+
+    // One continuous foul line across the whole block.
+    const foulWidth = outermost * 2 + LANE.halfWidth * 2 + 0.2;
+    const foul = this.box(foulWidth, 0.002, 0.032, this.std({ color: 0x6f2c1f, roughness: 0.5 }), 0, 0.006, -0.035, {
+      receive: false,
+    });
+    this.scene.add(foul);
+
+    this.railsGroup = new THREE.Group();
+    this.railsGroup.name = 'bumper-rails';
+
+    for (let li = 0; li < LANE_SPAN.count; li++) {
+      const cx = LANE_SPAN.centerX(li);
+
+      // The lane itself.
+      const lane = new THREE.Mesh(new THREE.PlaneGeometry(LANE.halfWidth * 2, laneLen), laneMat);
+      lane.rotation.x = -Math.PI / 2;
+      lane.position.set(cx, 0.001, laneCenterZ);
+      lane.receiveShadow = true;
+      this.scene.add(lane);
+
+      // Thick dark bed under the lane.
+      this.scene.add(
+        this.box(LANE.halfWidth * 2 + 0.04, 0.18, laneLen, this.std({ color: 0x2b1a10, roughness: 0.75 }), cx, -0.1, laneCenterZ, {
+          receive: false,
+        }),
+      );
+
+      // Pin deck insert.
+      const deck = new THREE.Mesh(new THREE.PlaneGeometry(0.955, deckLen), deckMat);
+      deck.rotation.x = -Math.PI / 2;
+      deck.position.set(cx, 0.004, LANE.headPinZ - 0.47);
+      deck.receiveShadow = true;
+      this.scene.add(deck);
+      this.scene.add(this.box(0.007, 0.002, deckLen, deckEdge, cx - 0.478, 0.0055, LANE.headPinZ - 0.47, { receive: false }));
+      this.scene.add(this.box(0.007, 0.002, deckLen, deckEdge, cx + 0.478, 0.0055, LANE.headPinZ - 0.47, { receive: false }));
+      this.scene.add(this.box(0.963, 0.002, 0.008, deckEdge, cx, 0.0055, LANE.headPinZ + 0.21, { receive: false }));
+
+      // Gutters: deep, dark and slightly glossy.
+      const gutterCenterX = LANE.halfWidth + LANE.gutterWidth / 2;
+      for (const side of [-1, 1]) {
+        this.scene.add(
+          this.box(
+            LANE.gutterWidth,
+            0.12,
+            laneLen,
+            gutterMat,
+            cx + side * gutterCenterX,
+            LANE.gutterTopY - 0.06,
+            laneCenterZ,
+            { receive: true },
+          ),
+        );
+        // Dark inner face between lane edge and gutter bed.
+        this.scene.add(
+          this.box(0.016, 0.19, laneLen, gutterMat, cx + side * (LANE.halfWidth + 0.008), -0.085, laneCenterZ, {
+            receive: false,
+          }),
+        );
+      }
+
+      // Kickback / outer rail only on the outside of the block; between
+      // lanes two gutters sit back to back, just like a real alley.
+      const outerSide = li === 0 ? -1 : li === LANE_SPAN.count - 1 ? 1 : 0;
+      if (outerSide !== 0) {
+        const x = cx + outerSide * (LANE.outerWallX + 0.036);
+        this.scene.add(this.box(0.072, 0.44, railLen, railMat, x, 0.0, railCenterZ));
+        this.scene.add(this.box(0.092, 0.045, railLen + 0.04, capMat, x, 0.235, railCenterZ));
+        this.scene.add(
+          this.box(0.076, 0.014, railLen, brassLine, x, 0.19, railCenterZ, { receive: false }),
+        );
+      }
+
+      // Approach arrows, a chevron pointing at this lane's head pin.
+      const arrows = new THREE.InstancedMesh(arrowGeo, markingMat, 7);
+      for (let k = -3; k <= 3; k++) {
+        this.tempObj.position.set(cx + k * 0.108, 0, -5.12 + Math.abs(k) * 0.36);
+        this.tempObj.rotation.set(0, 0, 0);
+        this.tempObj.scale.set(1, 1, 1);
+        this.tempObj.updateMatrix();
+        arrows.setMatrixAt(k + 3, this.tempObj.matrix);
+      }
+      arrows.instanceMatrix.needsUpdate = true;
+      arrows.frustumCulled = false;
+      this.scene.add(arrows);
+
+      // Approach dots.
+      const dots = new THREE.InstancedMesh(dotGeo, markingMat, 7);
+      for (let k = -3; k <= 3; k++) {
+        this.tempObj.position.set(cx + k * 0.132, 0, -2.25);
+        this.tempObj.updateMatrix();
+        dots.setMatrixAt(k + 3, this.tempObj.matrix);
+      }
+      dots.instanceMatrix.needsUpdate = true;
+      dots.frustumCulled = false;
+      this.scene.add(dots);
+
+      // Bumper rails for this lane (visual only; physics lives in BowlingPhysics).
+      const bumperWood = this.std({ color: 0x8a5530, roughness: 0.46 });
+      const bumperBrass = this.std({ color: 0xb68b4d, roughness: 0.3, metalness: 0.62 });
+      const bumperStripe = this.std({ color: 0xe7d7b6, roughness: 0.55 });
+    const bumperLen = railZStart - railZEnd;
+    const bumperCenterZ = (railZStart + railZEnd) / 2;
+      for (const side of [-1, 1]) {
+        const bx = cx + side * (LANE.halfWidth + BUMPER.halfWidth);
+        this.railsGroup.add(this.box(BUMPER.halfWidth * 2, 0.132, bumperLen, bumperWood, bx, 0.066, bumperCenterZ));
+        this.railsGroup.add(
+          this.box(BUMPER.halfWidth * 2 + 0.012, 0.048, bumperLen + 0.02, bumperBrass, bx, 0.156, bumperCenterZ, {
+            receive: false,
+          }),
+        );
+        this.railsGroup.add(
+          this.box(0.01, 0.018, bumperLen, bumperStripe, cx + side * (LANE.halfWidth + 0.004), 0.08, bumperCenterZ, {
+            receive: false,
+          }),
+        );
+        this.railsGroup.add(this.box(BUMPER.halfWidth * 1.6, 0.07, 0.10, bumperWood, bx, 0.035, railZEnd - 0.03));
+      }
+    }
+    this.scene.add(this.railsGroup);
+
+    // Pit: dark falling-off place under the whole block.
     const pitFloor = this.box(
-      LANE.outerWallX * 2 + 0.1,
+      outermost * 2 + 0.18,
       0.04,
       LANE.deckEndZ - LANE.pitEndZ + 0.12,
       this.std({ color: 0x0c1210, roughness: 0.9 }),
@@ -652,7 +1195,7 @@ export class AlleyScene {
     this.scene.add(pitFloor);
     // Pit back curtain.
     const pitCurtain = this.box(
-      LANE.outerWallX * 2 + 0.1,
+      outermost * 2 + 0.18,
       1.1,
       0.04,
       this.std({ color: 0x0a1511, roughness: 0.95 }),
@@ -873,19 +1416,57 @@ export class AlleyScene {
     this.lowDetailGroup.add(this.box(0.46, 0.02, 0.07, throwB, wallX - 0.48, 0.722, benchZ + 0.61));
 
     // -- House ball return near the player -----------------------------------
-    const returnX = 1.24;
-    const returnZ = 2.82;
-    this.lowDetailGroup.add(this.box(0.62, 0.6, 2.28, darkWood, returnX, 0.3, returnZ));
-    this.lowDetailGroup.add(this.box(0.66, 0.055, 2.34, walnut, returnX, 0.635, returnZ));
-    this.lowDetailGroup.add(this.box(0.67, 0.04, 2.36, brass, returnX, 0.13, returnZ, { receive: false }));
-    // Trough lip at the front end.
-    this.lowDetailGroup.add(this.box(0.66, 0.2, 0.08, walnut, returnX, 0.72, returnZ - 1.17));
+    const returnX = RETURN.x;
+    const returnZ = RETURN.centerZ;
+    const returnLen = RETURN.length;
+    this.lowDetailGroup.add(this.box(0.62, 0.6, returnLen, darkWood, returnX, 0.3, returnZ));
+    this.lowDetailGroup.add(this.box(0.68, 0.055, returnLen + 0.06, walnut, returnX, 0.628, returnZ));
+    this.lowDetailGroup.add(this.box(0.7, 0.04, returnLen + 0.08, brass, returnX, 0.13, returnZ, { receive: false }));
+    // Twin polished trough rails running the length of the cabinet.
+    const troughRailMat = this.std({ color: 0x8e8a7c, roughness: 0.32, metalness: 0.6 });
+    for (const side of [-1, 1]) {
+      this.lowDetailGroup.add(
+        this.box(0.028, 0.028, returnLen - 0.08, troughRailMat, returnX + side * 0.17, RETURN.troughY - 0.004, returnZ, {
+          receive: false,
+        }),
+      );
+    }
+    // Return portal: an arched timber-and-brass hood at the pin-end of the
+    // cabinet where the underground subway lifts the ball into view.
+    const portalZ = 0.27;
+    const portalMat = this.std({ color: 0x3b2618, roughness: 0.52 });
+    const portalInner = this.std({ color: 0x050a08, roughness: 0.96 });
+    // A real open tunnel, not a painted panel: side cheeks, lintel and a deep
+    // dark back wall so the ball can roll out from under cover.
+    for (const side of [-1, 1]) {
+      this.lowDetailGroup.add(this.box(0.075, 0.52, 0.4, portalMat, returnX + side * 0.275, 0.87, portalZ));
+    }
+    this.lowDetailGroup.add(this.box(0.63, 0.09, 0.42, portalMat, returnX, 1.155, portalZ));
+    this.lowDetailGroup.add(this.box(0.5, 0.5, 0.03, portalInner, returnX, 0.9, 0.06, { receive: false }));
+    // Arch top: a half cylinder laid across the trough.
+    const arch = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.25, 0.25, 0.42, 16, 1, false, 0, Math.PI),
+      portalMat,
+    );
+    arch.rotation.z = Math.PI / 2;
+    arch.rotation.y = Math.PI / 2;
+    arch.position.set(returnX, 1.185, portalZ);
+    this.lowDetailGroup.add(arch);
+    this.lowDetailGroup.add(this.box(0.55, 0.04, 0.45, brass, returnX, 1.2, portalZ, { receive: false }));
+    // Brass cradle ring at the player end where the ball comes to rest.
+    const cradleGeo = new THREE.TorusGeometry(0.132, 0.018, 8, 22);
+    const cradle = new THREE.Mesh(cradleGeo, brass);
+    cradle.rotation.x = Math.PI / 2;
+    cradle.position.set(returnX, RETURN.troughY + 0.012, RETURN.pickupZ);
+    this.lowDetailGroup.add(cradle);
+    // Low leather stop just past the cradle so the ball settles in the ring.
+    this.lowDetailGroup.add(this.box(0.36, 0.07, 0.045, walnut, returnX, 0.69, RETURN.pickupZ + 0.17));
 
     const spareGeo = new THREE.SphereGeometry(BALL.radius, 22, 14);
     const spareDefs: Array<{ z: number; color: number; tex?: boolean }> = [
-      { z: returnZ - 0.63, color: 0x7a2d22 },
-      { z: returnZ - 0.29, color: 0xb98645 },
-      { z: returnZ + 0.05, color: 0xffffff, tex: true },
+      { z: RETURN.spareZ[0], color: 0x7a2d22 },
+      { z: RETURN.spareZ[1], color: 0xb98645 },
+      { z: RETURN.spareZ[2], color: 0xffffff, tex: true },
     ];
     const houseTex = makeBallTexture();
     this.worldTextures.push(houseTex);
@@ -900,21 +1481,29 @@ export class AlleyScene {
           clearcoatRoughness: 0.1,
         }),
       );
-      ball.position.set(returnX, 0.663 + BALL.radius, def.z);
+      ball.position.set(returnX, RETURN.troughY + BALL.radius, def.z);
       ball.castShadow = false;
+      const spareMat = new THREE.MeshPhysicalMaterial({
+        map: def.tex ? houseTex : null,
+        color: def.color,
+        roughness: 0.26,
+        clearcoat: 0.5,
+        clearcoatRoughness: 0.28,
+      });
+      ball.material = spareMat;
       this.lowDetailGroup.add(ball);
     }
 
-    // A small table candle on the bench arm (pure ambience, no extra light).
+    // A small table candle on the cabinet (pure ambience, no extra light).
     const candleMat = new THREE.MeshStandardMaterial({
       color: 0xffd6a0,
       emissive: new THREE.Color(0xffa95c),
       emissiveIntensity: 2.2,
       roughness: 0.4,
     });
-    this.lowDetailGroup.add(new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.038, 0.11, 10), candleMat));
-    const candle = this.lowDetailGroup.children[this.lowDetailGroup.children.length - 1] as THREE.Mesh;
-    candle.position.set(returnX - 0.26, 0.72, returnZ + 0.92);
+    const candle = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.038, 0.11, 10), candleMat);
+    candle.position.set(returnX - 0.25, 0.71, returnZ + 0.96);
+    this.lowDetailGroup.add(candle);
 
     // Plaque on the left wall (seen from the follow-camera edge and in menu).
     const plaque = new THREE.Mesh(
@@ -1004,12 +1593,13 @@ export class AlleyScene {
 
   private buildPins(): void {
     const { geometry, material } = this.buildPinGeometry();
-    this.pinMesh = new THREE.InstancedMesh(geometry, material, PIN.count);
+    // Three lanes × ten pins, laid out per lane at each lane's centre X.
+    this.pinMesh = new THREE.InstancedMesh(geometry, material, PIN.count * LANE_SPAN.count);
     this.pinMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.pinMesh.frustumCulled = false;
     this.pinMesh.castShadow = true;
     this.pinMesh.receiveShadow = true;
-    this.pinMesh.count = PIN.count;
+    this.pinMesh.count = PIN.count * LANE_SPAN.count;
     this.scene.add(this.pinMesh);
 
     this.pinShadowTex = makeShadowTexture();
@@ -1023,24 +1613,56 @@ export class AlleyScene {
     });
     const shadowGeo = new THREE.PlaneGeometry(0.36, 0.36);
     shadowGeo.rotateX(-Math.PI / 2);
-    this.pinShadows = new THREE.InstancedMesh(shadowGeo, this.pinBlobMat, PIN.count);
+    this.pinShadows = new THREE.InstancedMesh(shadowGeo, this.pinBlobMat, PIN.count * LANE_SPAN.count);
     this.pinShadows.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.pinShadows.frustumCulled = false;
     this.pinShadows.renderOrder = 2;
     this.scene.add(this.pinShadows);
 
-    // Start with a full rack so the menu preview is complete before any sync.
-    this.pinSnapshots = Array.from({ length: PIN.count }, () => ({
-      x: 0,
-      y: PIN_Y,
-      z: LANE.headPinZ,
-      qx: 0,
-      qy: 0,
-      qz: 0,
-      qw: 1,
-      active: true,
-      fallen: false,
-    }));
+    // Start with a full rack on every lane so the menu preview is complete.
+    this.pinSnapshots = [];
+    for (let li = 0; li < LANE_SPAN.count; li++) {
+      const cx = LANE_SPAN.centerX(li);
+      for (let i = 0; i < PIN.count; i++) {
+        const home = PIN_HOMES[i];
+        this.pinSnapshots.push({
+          x: cx + home.x,
+          y: PIN_Y,
+          z: LANE.headPinZ,
+          qx: 0,
+          qy: 0,
+          qz: 0,
+          qw: 1,
+          active: true,
+          fallen: false,
+          standing: true,
+        });
+      }
+    }
+    this.writePinInstances();
+    this.logPinRackSummary();
+  }
+
+  /** Log each lane's centre X and pin count once on build/reset so racks can be verified. */
+  private logPinRackSummary(): void {
+    const perLane = PIN.count * LANE_SPAN.count;
+    if (this.pinSnapshots.length !== perLane) {
+      console.error(
+        `Hearth Lanes: expected ${perLane} pin snapshots (${LANE_SPAN.count} lanes × ${PIN.count} pins), got ${this.pinSnapshots.length}`,
+      );
+      return;
+    }
+    for (let li = 0; li < LANE_SPAN.count; li++) {
+      const cx = LANE_SPAN.centerX(li);
+      const base = li * PIN.count;
+      let standing = 0;
+      for (let i = 0; i < PIN.count; i++) {
+        if (this.pinSnapshots[base + i].active) standing++;
+      }
+      console.info(
+        `Hearth Lanes: lane ${li} centreX=${cx.toFixed(3)} pins=${standing}/${PIN.count} active`,
+      );
+    }
   }
 
   // ===========================================================================
@@ -1053,40 +1675,37 @@ export class AlleyScene {
     this.worldTextures.push(tex);
     const mat = new THREE.MeshPhysicalMaterial({
       map: tex,
-      roughness: 0.16,
-      metalness: 0.04,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.07,
-      envMapIntensity: 0.9,
+      roughness: 0.26,
+      metalness: 0.02,
+      clearcoat: 0.5,
+      clearcoatRoughness: 0.28,
+      envMapIntensity: 0.5,
     });
     const sphere = new THREE.Mesh(new THREE.SphereGeometry(BALL.radius, 36, 24), mat);
     sphere.castShadow = true;
     sphere.receiveShadow = false;
     this.ballGroup.add(sphere);
 
-    // Three finger holes near the top at address, tucked into the resin.
+    // Three finger holes placed exactly where the rigged thumb, middle and
+    // ring fingers enter the ball. Because the hand and ball share the same
+    // release orientation, the fingers stay seated in the holes through the
+    // whole swing and the holes spin naturally once the ball is rolling.
     const holeMat = new THREE.MeshBasicMaterial({ color: 0x06100c });
-    const baseDir = new THREE.Vector3(0.26, 0.78, 0.56).normalize();
-    const side = new THREE.Vector3(1, 0, 0);
-    const up = new THREE.Vector3().crossVectors(baseDir, side).normalize();
-    const side2 = new THREE.Vector3().crossVectors(up, baseDir).normalize();
-    const holeDefs: Array<{ offX: number; offY: number; r: number }> = [
-      { offX: -0.36, offY: -0.04, r: 0.019 },
-      { offX: 0.02, offY: 0.34, r: 0.016 },
-      { offX: 0.26, offY: -0.22, r: 0.0175 },
-    ];
-    const holeGeo = new THREE.CircleGeometry(1, 14);
-    for (const def of holeDefs) {
-      const dir = baseDir
-        .clone()
-        .addScaledVector(side2, def.offX * 0.42)
-        .addScaledVector(up, def.offY * 0.42)
-        .normalize();
+    const holeGeo = new THREE.CircleGeometry(1, 18);
+    const holeRimGeo = new THREE.RingGeometry(1.0, 1.28, 18);
+    const rimMat = new THREE.MeshBasicMaterial({ color: 0x2a120c });
+    for (const holeDef of this.hands.holes) {
+      const dir = holeDef.dir;
       const hole = new THREE.Mesh(holeGeo, holeMat);
-      hole.position.copy(dir).multiplyScalar(BALL.radius + 0.0008);
+      hole.position.copy(dir).multiplyScalar(BALL.radius + 0.0009);
       hole.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
-      hole.scale.setScalar(def.r);
+      hole.scale.setScalar(holeDef.radius);
       this.ballGroup.add(hole);
+      const rim = new THREE.Mesh(holeRimGeo, rimMat);
+      rim.position.copy(dir).multiplyScalar(BALL.radius + 0.0006);
+      rim.quaternion.copy(hole.quaternion);
+      rim.scale.setScalar(holeDef.radius);
+      this.ballGroup.add(rim);
     }
     this.ballGroup.position.set(0, BALL.radius, BALL.startZ);
     this.scene.add(this.ballGroup);
@@ -1124,10 +1743,16 @@ export class AlleyScene {
     });
     const stripGeo = new THREE.PlaneGeometry(0.026, 1);
     stripGeo.translate(0, 0.5, 0); // origin at ball; +Y maps to -Z once laid flat
-    this.aimStrip = new THREE.Mesh(stripGeo, this.aimStripMat);
-    this.aimStrip.position.y = 0.009;
-    this.aimStrip.renderOrder = 4;
-    this.aimGroup.add(this.aimStrip);
+    // Several segments share one geometry/material so the guide can bend off
+    // the bumper rails without allocating anything at runtime.
+    for (let i = 0; i < 9; i++) {
+      const strip = new THREE.Mesh(stripGeo, this.aimStripMat);
+      strip.position.y = 0.009;
+      strip.renderOrder = 4;
+      strip.visible = i === 0;
+      this.aimStrips.push(strip);
+      this.aimGroup.add(strip);
+    }
 
     this.aimRingMat = new THREE.MeshBasicMaterial({
       color: 0xf3be6d,
@@ -1176,89 +1801,245 @@ export class AlleyScene {
     this.sweeper = new THREE.Group();
     this.sweepBarMat = this.std({ color: 0x3c2517, roughness: 0.48 });
     const brass = this.std({ color: 0xb58a4d, roughness: 0.35, metalness: 0.6 });
+    const steel = this.std({ color: 0x2b2b27, roughness: 0.45, metalness: 0.55 });
     const bar = this.box(1.34, 0.095, 0.075, this.sweepBarMat, 0, 0, 0, { receive: false });
     const lip = this.box(1.38, 0.022, 0.09, brass, 0, 0.055, 0, { receive: false });
     const pad = this.box(1.26, 0.04, 0.085, this.std({ color: 0x1c130e, roughness: 0.9 }), 0, -0.058, 0, {
       receive: false,
     });
+    // Sliding carriage shoes on each end of the rake bar.
+    const shoeL = this.box(0.12, 0.15, 0.13, steel, -0.7, 0.05, 0, { receive: false });
+    const shoeR = this.box(0.12, 0.15, 0.13, steel, 0.7, 0.05, 0, { receive: false });
     // Support arms reaching up toward the hood.
     const armGeo = new THREE.BoxGeometry(0.045, 1, 0.045);
     const armL = new THREE.Mesh(armGeo, this.sweepBarMat);
     armL.position.set(-0.64, 0.52, -0.02);
     const armR = armL.clone();
     armR.position.x = 0.64;
-    this.sweeper.add(bar, lip, pad, armL, armR);
+    this.sweeper.add(bar, lip, pad, shoeL, shoeR, armL, armR);
     this.sweeper.position.set(0, 1.62, -15.2);
     this.sweeper.visible = false;
     this.scene.add(this.sweeper);
+
+    // A static overhead guide rail is unnecessary: the arms telescope into
+    // the hood, and the shoes ride the low runner strips beside the deck.
+    const runner = this.std({ color: 0x51402d, roughness: 0.5, metalness: 0.35 });
+    for (const side of [-1, 1]) {
+      this.scene.add(this.box(0.045, 0.035, 2.15, runner, side * 0.7, 0.345, -14.05, { receive: false }));
+    }
   }
 
   /**
-   * Place the sweep bar for a progress value in [0,1], or hide it with null.
-   * The path: slide out above the deck, drop, rake back through the pins,
-   * lift, and tuck away behind the hood.
+   * Mechanical pinsetter: a low sweep rake for fallen wood, plus a separate
+   * overhead pin table with ten gripper cups that lifts standing pins clear
+   * during a keep-rack, or carries a fresh full rack down to the deck.
    */
-  setSweep(progress: number | null): void {
+  private buildPinTable(): void {
+    this.pinTable = new THREE.Group();
+    const walnut = this.std({ color: 0x4a2d1b, roughness: 0.55 });
+    const steel = this.std({ color: 0x343733, roughness: 0.42, metalness: 0.6 });
+    const brass = this.std({ color: 0xb18a4f, roughness: 0.34, metalness: 0.62 });
+    const rubber = this.std({ color: 0x1b1713, roughness: 0.92 });
+
+    // Guide rails fixed to the hood frame, outside the sign.
+    for (const side of [-1, 1]) {
+      this.scene.add(this.box(0.055, 2.25, 0.055, steel, side * 1.78, 2.58, -15.14, { receive: false }));
+      this.scene.add(this.box(0.09, 0.09, 0.09, brass, side * 1.78, 3.72, -15.14, { receive: false }));
+      this.scene.add(this.box(0.09, 0.09, 0.09, brass, side * 1.78, 1.44, -15.14, { receive: false }));
+    }
+
+    // Everything below rides vertically with the table.
+    this.pinTable.add(this.box(1.2, 0.062, 0.98, walnut, 0, 0, -13.94));
+    this.pinTable.add(this.box(0.07, 0.1, 1.02, steel, -0.58, 0.005, -13.94, { receive: false }));
+    this.pinTable.add(this.box(0.07, 0.1, 1.02, steel, 0.58, 0.005, -13.94, { receive: false }));
+    this.pinTable.add(this.box(1.03, 0.028, 0.04, brass, 0, -0.045, -13.47, { receive: false }));
+    // Rear yoke and carriages that travel on the vertical guides.
+    this.pinTable.add(this.box(3.58, 0.065, 0.085, steel, 0, 0.13, -14.94, { receive: false }));
+    for (const side of [-1, 1]) {
+      this.pinTable.add(this.box(0.11, 0.2, 0.12, brass, side * 1.78, 0.13, -15.05, { receive: false }));
+      this.pinTable.add(this.box(0.07, 0.06, 0.86, steel, side * 0.62, 0.075, -14.62, { receive: false }));
+    }
+
+    // Ten gripper cups under the table plate, aligned with the pin homes.
+    const cupGeo = new THREE.CylinderGeometry(0.058, 0.042, 0.115, 10, 1);
+    const cupMesh = new THREE.InstancedMesh(cupGeo, rubber, PIN.count);
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < PIN.count; i++) {
+      const home = PIN_HOMES[i];
+      dummy.position.set(home.x * 0.88, -0.092, home.z);
+      dummy.scale.set(0.82, 1, 0.82);
+      dummy.updateMatrix();
+      cupMesh.setMatrixAt(i, dummy.matrix);
+    }
+    cupMesh.instanceMatrix.needsUpdate = true;
+    cupMesh.frustumCulled = false;
+    this.pinTable.add(cupMesh);
+
+    // Ghost rack carried down by the table on a full re-rack.
+    this.ghostMesh = new THREE.InstancedMesh(this.pinMesh.geometry, this.pinMesh.material, PIN.count);
+    this.ghostMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.ghostMesh.frustumCulled = false;
+    this.ghostMesh.visible = false;
+    this.scene.add(this.ghostMesh);
+
+    this.pinTable.position.y = 1.66;
+    this.pinTable.visible = false;
+    this.scene.add(this.pinTable);
+  }
+
+  /** Show or hide the physical bumper rails. */
+  setRails(enabled: boolean): void {
+    this.railsEnabled = enabled;
+    if (this.railsGroup) this.railsGroup.visible = enabled;
+  }
+
+  /**
+   * Place the pinsetter for a progress value in [0,1], or hide it with null.
+   * mode 'full' racks a fresh set; 'keep' lifts and replaces the standing pins
+   * while the rake clears only the fallen ones.
+   */
+  setSweep(progress: number | null, mode: 'full' | 'keep' = this.sweepMode): void {
     if (progress === null) {
       this.sweeper.visible = false;
+      this.pinTable.visible = false;
+      this.ghostMesh.visible = false;
+      if (this.pinLifts.some((v) => v !== 0)) {
+        this.pinLifts.fill(0);
+        if (this.pinMesh) this.writePinInstances();
+      }
       return;
     }
-    this.sweeper.visible = true;
+    this.sweepMode = mode;
     const t = clamp01(progress);
+
+    // ---- Sweep rake ------------------------------------------------------
+    this.sweeper.visible = true;
     const frontZ = LANE.headPinZ + 0.44;
-    const backZ = LANE.deckEndZ - 0.36;
-    let y = 1.66;
-    let z = -15.36;
+    const backZ = LANE.deckEndZ - 0.32;
     const restY = 1.66;
-    // The tucked position sits behind the hood's front face so the bar
-    // disappears into the masking unit.
     const restZ = -15.36;
-    if (t < 0.12) {
-      const k = easeInOut(t / 0.12);
+    const rakeY = 0.3;
+    let y = restY;
+    let z = restZ;
+    if (t < 0.1) {
+      const k = easeInOut(t / 0.1);
       z = lerp(restZ, frontZ, k);
-      y = restY;
-    } else if (t < 0.28) {
-      const k = easeInOut((t - 0.12) / 0.16);
+    } else if (t < 0.2) {
+      const k = easeInOut((t - 0.1) / 0.1);
       z = frontZ;
-      y = lerp(restY, 0.56, k);
-    } else if (t < 0.64) {
-      const k = easeInOut((t - 0.28) / 0.36);
+      y = lerp(restY, rakeY, k);
+    } else if (t < 0.56) {
+      const k = easeInOut((t - 0.2) / 0.36);
       z = lerp(frontZ, backZ, k);
-      y = 0.56;
-    } else if (t < 0.8) {
-      const k = easeInOut((t - 0.64) / 0.16);
+      y = rakeY;
+    } else if (t < 0.68) {
+      const k = easeInOut((t - 0.56) / 0.12);
       z = backZ;
-      y = lerp(0.56, restY, k);
-    } else {
-      const k = easeInOut((t - 0.8) / 0.2);
+      y = lerp(rakeY, restY, k);
+    } else if (t < 0.86) {
+      const k = easeInOut((t - 0.68) / 0.18);
       z = lerp(backZ, restZ, k);
+      y = restY;
+    } else {
+      z = restZ;
       y = restY;
     }
     this.sweeper.position.set(0, y, z);
-    // Keep the arm tops anchored near the hood: scale arms down as bar drops.
-    const arms = this.sweeper.children.slice(3) as THREE.Mesh[];
-    const armHeight = Math.max(0.2, 3.25 - y);
+    const arms = this.sweeper.children.slice(5) as THREE.Mesh[];
+    const armHeight = Math.max(0.2, 3.3 - y);
     for (const arm of arms) {
       arm.scale.y = armHeight;
       arm.position.y = armHeight / 2 + 0.03;
     }
+
+    // ---- Pin table -------------------------------------------------------
+    const REST_Y = 1.66;
+    const GRAB_Y = 0.53;
+    let tableY = REST_Y;
+    // Pins only leave the deck while the table is actually carrying them:
+    // the descent from rest height must not lift anything.
+    let pinLift = 0;
+    if (mode === 'keep') {
+      // The grab is quick and the lift finishes before the rake reaches the
+      // front row (t≈0.33), so the standing wood is always clear of the bar.
+      if (t < 0.1) tableY = REST_Y;
+      else if (t < 0.2) tableY = lerp(REST_Y, GRAB_Y, easeInOut((t - 0.1) / 0.1));
+      else if (t < 0.34) {
+        const u = easeInOut((t - 0.2) / 0.14);
+        tableY = lerp(GRAB_Y, GRAB_Y + PIN_LIFT_HEIGHT, u);
+        pinLift = PIN_LIFT_HEIGHT * u;
+      } else if (t < 0.6) {
+        tableY = GRAB_Y + PIN_LIFT_HEIGHT;
+        pinLift = PIN_LIFT_HEIGHT;
+      } else if (t < 0.78) {
+        const u = easeInOut((t - 0.6) / 0.18);
+        tableY = lerp(GRAB_Y + PIN_LIFT_HEIGHT, GRAB_Y, u);
+        pinLift = PIN_LIFT_HEIGHT * (1 - u);
+      } else if (t < 0.88) tableY = GRAB_Y;
+      else tableY = lerp(GRAB_Y, REST_Y, easeInOut((t - 0.88) / 0.12));
+    } else {
+      if (t < 0.1) tableY = REST_Y;
+      else if (t < 0.24) tableY = lerp(REST_Y, GRAB_Y, easeInOut((t - 0.1) / 0.14));
+      else if (t < 0.34) tableY = lerp(GRAB_Y, 1.34, easeInOut((t - 0.24) / 0.1));
+      else if (t < 0.64) tableY = 1.34;
+      else if (t < 0.82) tableY = lerp(1.34, GRAB_Y, easeInOut((t - 0.64) / 0.18));
+      else if (t < 0.88) tableY = GRAB_Y;
+      else tableY = lerp(GRAB_Y, REST_Y, easeInOut((t - 0.88) / 0.12));
+    }
+    this.pinTable.visible = true;
+    this.pinTable.position.y = tableY;
+
+    // Pins: lift standing wood in keep mode, and carry the ghost rack down
+    // for a full re-rack.
+    const lift = pinLift;
+    const laneOf = (i: number) => Math.floor(i / PIN.count);
+    let changed = false;
+    for (let i = 0; i < PIN.count * LANE_SPAN.count; i++) {
+      const snap = this.pinSnapshots[i];
+      const active = laneOf(i) === this.laneIndex;
+      const target = active && mode === 'keep' && snap && snap.standing && snap.active ? lift : 0;
+      if (Math.abs(this.pinLifts[i] - target) > 1e-4) {
+        this.pinLifts[i] = target;
+        changed = true;
+      }
+    }
+    if (changed) this.writePinInstances();
+
+    const showGhost = mode === 'full' && t >= 0.64 && t < 0.82;
+    if (showGhost) {
+      const baseOffset = tableY - GRAB_Y;
+      const cx = LANE_SPAN.centerX(this.laneIndex);
+      const dummy = this.tempObj;
+      for (let i = 0; i < PIN.count; i++) {
+        const home = PIN_HOMES[i];
+        dummy.position.set(cx + home.x, PIN.com + baseOffset, home.z);
+        dummy.quaternion.identity();
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        this.ghostMesh.setMatrixAt(i, dummy.matrix);
+      }
+      this.ghostMesh.instanceMatrix.needsUpdate = true;
+    }
+    this.ghostMesh.visible = showGhost;
   }
 
   // ===========================================================================
   // Dynamic sync
   // ===========================================================================
 
-  syncPins(pins: PinSnapshot[], quats?: ArrayLike<number>): void {
+  syncPins(pins: PinSnapshot[], laneIndex: number = 0, quats?: ArrayLike<number>): void {
     const target = this.pinSnapshots;
+    const base = laneIndex * PIN.count;
     for (let i = 0; i < PIN.count; i++) {
       const src = pins[i];
-      const dst = target[i];
-      if (!src) continue;
+      const dst = target[base + i];
+      if (!src || !dst) continue;
       dst.x = src.x;
       dst.y = src.y;
       dst.z = src.z;
       dst.active = src.active;
       dst.fallen = src.fallen;
+      dst.standing = src.standing;
       if (quats && quats.length >= (i + 1) * 4) {
         dst.qx = quats[i * 4];
         dst.qy = quats[i * 4 + 1];
@@ -1269,17 +2050,9 @@ export class AlleyScene {
     this.writePinInstances();
   }
 
-  /** Optional drop-in offset for freshly racked pins (metres above home). */
-  setPinDropOffset(offset: number): void {
-    const next = Math.max(0, offset);
-    if (Math.abs(next - this.pinDropOffset) < 0.00001) return;
-    this.pinDropOffset = next;
-    if (this.pinMesh) this.writePinInstances();
-  }
-
   writePinInstances(): void {
     const obj = this.tempObj;
-    for (let i = 0; i < PIN.count; i++) {
+    for (let i = 0; i < PIN.count * LANE_SPAN.count; i++) {
       const p = this.pinSnapshots[i];
       if (!p.active) {
         obj.position.set(0, -50, 0);
@@ -1290,7 +2063,7 @@ export class AlleyScene {
         this.pinShadows.setMatrixAt(i, obj.matrix);
         continue;
       }
-      obj.position.set(p.x, p.y + this.pinDropOffset, p.z);
+      obj.position.set(p.x, p.y + (this.pinLifts[i] ?? 0), p.z);
       obj.quaternion.set(p.qx, p.qy, p.qz, p.qw);
       obj.scale.set(1, 1, 1);
       obj.updateMatrix();
@@ -1299,7 +2072,7 @@ export class AlleyScene {
       // Grounded blob shadow only while the pin is on the lane/deck.
       const onDeck = p.z > LANE.deckEndZ - 0.02 && p.y > -0.05;
       if (onDeck) {
-        const height = Math.max(0, p.y + this.pinDropOffset - 0.08);
+        const height = Math.max(0, p.y - 0.08);
         const spread = 1 + Math.min(0.55, height * 0.9);
         obj.position.set(p.x, 0.011, p.z);
         obj.quaternion.identity();
@@ -1317,15 +2090,20 @@ export class AlleyScene {
     this.pinShadows.instanceMatrix.needsUpdate = true;
   }
 
-  syncBall(position: { x: number; y: number; z: number }, quaternion: { x: number; y: number; z: number; w: number }): void {
+  syncBall(
+    position: { x: number; y: number; z: number },
+    quaternion: { x: number; y: number; z: number; w: number },
+    laneIndex: number = 0,
+  ): void {
     this.ballGroup.position.set(position.x, position.y, position.z);
     this.ballGroup.quaternion.set(quaternion.x, quaternion.y, quaternion.z, quaternion.w);
     this.ballGroup.visible = true;
 
     // Contact shadow sits on whichever surface is under the ball.
     const onLane = position.z > LANE.deckEndZ + 0.02 && position.y > -0.12;
+    const cx = LANE_SPAN.centerX(laneIndex);
     let supportY = 0;
-    if (Math.abs(position.x) > LANE.halfWidth && position.y < BALL.radius - 0.02) {
+    if (Math.abs(position.x - cx) > LANE.halfWidth && position.y < BALL.radius - 0.02) {
       supportY = LANE.gutterTopY;
     }
     const gap = Math.max(0, position.y - BALL.radius - supportY);
@@ -1342,49 +2120,72 @@ export class AlleyScene {
   }
 
   /**
-   * Show and aim the guide rail. lateralTarget is the aim offset (metres) at
-   * the headpin; power only modulates the brightness slightly.
+   * Show and aim the guide rail. The preview is stepped through the same
+   * contact physics as a real throw (lane friction, hook, bumper rebounds),
+   * bounded by the active lane's playable geometry, so it never suggests a
+   * path outside the lane and its rails.
    */
-  setAim(visible: boolean, lateralTarget: number, inGutterWarning = false): void {
+  setAim(visible: boolean, lateralTarget: number, hook: number, inGutterWarning = false): void {
     this.aimGroup.visible = visible;
     if (!visible) return;
 
-    const startX = 0;
-    const startZ = BALL.startZ - 0.12;
-    const endX = lateralTarget;
-    const endZ = LANE.headPinZ + 0.26;
-    const dx = endX - startX;
-    const dz = endZ - startZ; // negative
-    const dist = Math.hypot(dx, dz);
-    const dirX = dx / dist;
-    const dirZ = dz / dist;
+    const cx = LANE_SPAN.centerX(this.laneIndex);
+    const speed = BALL.minSpeed + (BALL.maxSpeed - BALL.minSpeed) * 0.62;
+    const startX = cx + RELEASE.x + lateralTarget * RELEASE.aimShiftX;
+    const points = predictTrajectory(this.laneIndex, speed, lateralTarget, hook, {
+      position: { x: startX, y: RELEASE.y, z: RELEASE.z },
+    });
 
-    // Strip: geometry extends along local +Y, which becomes forward (-Z)
-    // once laid flat and then yawed toward the aim target.
-    const yaw = Math.atan2(-dirX, -dirZ);
-    this.aimStrip.position.set(startX, 0.01, startZ);
-    this.aimStrip.rotation.order = 'YXZ';
-    this.aimStrip.rotation.set(-Math.PI / 2, yaw, 0);
-    this.aimStrip.scale.set(1, dist, 1);
+    let arc = 0;
+    const dists: number[] = [0];
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1];
+      const b = points[i];
+      dists.push(dists[dists.length - 1] + Math.hypot(b.x - a.x, b.z - a.z));
+    }
+    const totalArc = dists[dists.length - 1];
+    const chevronDists = [0.28, 0.52, 0.76, 0.92].map((f) => f * totalArc).filter((d) => d > 0.35);
+
+    let segIndex = 0;
+    let chevronIndex = 0;
+    for (let i = 0; i < points.length - 1 && segIndex < this.aimStrips.length; i++) {
+      const a = points[i];
+      const b = points[i + 1];
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const segLen = Math.hypot(dx, dz);
+      if (segLen < 0.02) continue;
+      const strip = this.aimStrips[segIndex];
+      strip.visible = true;
+      const yaw = Math.atan2(-dx, -dz);
+      strip.position.set(a.x, 0.01, a.z);
+      strip.rotation.order = 'YXZ';
+      strip.rotation.set(-Math.PI / 2, yaw, 0);
+      strip.scale.set(1, segLen, 1);
+
+      while (chevronIndex < chevronDists.length && chevronDists[chevronIndex] <= arc + segLen) {
+        const d = chevronDists[chevronIndex] - arc;
+        const chev = this.aimChevrons[chevronIndex];
+        chev.position.set(a.x + (dx / segLen) * d, 0.014, a.z + (dz / segLen) * d);
+        chev.rotation.y = yaw;
+        chev.visible = true;
+        chevronIndex++;
+      }
+      arc += segLen;
+      segIndex++;
+    }
+    for (let i = segIndex; i < this.aimStrips.length; i++) this.aimStrips[i].visible = false;
+    for (let i = chevronIndex; i < this.aimChevrons.length; i++) this.aimChevrons[i].visible = false;
+
+    // The ring marks where the ball is expected to reach the pins.
+    const end = points[points.length - 1];
+    this.aimRing.position.set(end.x, 0.013, end.z);
+    this.aimRing.visible = true;
 
     const warnColor = inGutterWarning ? 0xd86945 : 0xf3be6d;
     this.aimRingMat.color.setHex(warnColor);
     this.aimStripMat.color.setHex(warnColor);
     this.aimStripMat.opacity = inGutterWarning ? 0.28 : 0.36;
-
-    this.aimRing.position.set(endX, 0.013, endZ);
-    // Subtle pulse-free double ring: second thin ring inside for clarity.
-    for (let i = 0; i < this.aimChevrons.length; i++) {
-      const d = 0.62 + i * 0.42;
-      const chev = this.aimChevrons[i];
-      chev.position.set(startX + dirX * d, 0.013, startZ + dirZ * d);
-      chev.rotation.y = yaw;
-    }
-  }
-
-  getBallScreenPoint(): { x: number; y: number } {
-    const v = new THREE.Vector3(0, BALL.radius, BALL.startZ).project(this.camera);
-    return { x: (v.x * 0.5 + 0.5) * this.width, y: (-v.y * 0.5 + 0.5) * this.height };
   }
 
   dispose(): void {
@@ -1399,6 +2200,16 @@ export class AlleyScene {
     this.renderer.dispose();
   }
 }
+
+const _vA = new THREE.Vector3();
+const _vB = new THREE.Vector3();
+const _vC = new THREE.Vector3();
+const _vD = new THREE.Vector3();
+const _vE = new THREE.Vector3();
+const _vF = new THREE.Vector3();
+const _qA = new THREE.Quaternion();
+const _qB = new THREE.Quaternion();
+const _axisX = new THREE.Vector3(1, 0, 0);
 
 function clamp01(x: number): number {
   return Math.max(0, Math.min(1, x));

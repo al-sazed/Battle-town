@@ -411,7 +411,7 @@ export function makeSignTexture(): THREE.CanvasTexture {
   ctx.fillStyle = 'rgba(224, 174, 108, 0.85)';
   ctx.fillRect(250, 224, 120, 1.5);
   ctx.fillRect(654, 224, 120, 1.5);
-  ctx.font = '600 24px "Karla Variable", "Karla", sans-serif';
+  ctx.font = '500 24px "DM Mono", monospace';
   ctx.fillStyle = '#d9b47f';
   drawSpacedText(ctx, 'EST. 1962  ·  LANE THREE', 512, 226, 5);
 
@@ -478,7 +478,7 @@ export function makePosterTexture(kind: PosterKind): THREE.CanvasTexture {
     ctx.textBaseline = 'middle';
     ctx.font = 'italic 600 86px "Fraunces Variable", Georgia, serif';
     ctx.fillText('Hot cider', 256, 474);
-    ctx.font = '600 23px "Karla Variable", sans-serif';
+    ctx.font = '500 23px "DM Mono", monospace';
     ctx.fillStyle = '#7a4a28';
     drawSpacedText(ctx, 'SPICED  ·  POURED LATE', 256, 548, 5);
     ctx.strokeStyle = 'rgba(16, 39, 31, 0.35)';
@@ -537,7 +537,7 @@ export function makePosterTexture(kind: PosterKind): THREE.CanvasTexture {
     ctx.textBaseline = 'middle';
     ctx.font = 'italic 600 68px "Fraunces Variable", Georgia, serif';
     ctx.fillText('League night', 256, 574);
-    ctx.font = '600 24px "Karla Variable", sans-serif';
+    ctx.font = '500 24px "DM Mono", monospace';
     ctx.fillStyle = '#dba961';
     drawSpacedText(ctx, 'THURSDAYS  ·  8 O’CLOCK', 256, 626, 4);
     ctx.font = 'italic 500 28px "Fraunces Variable", Georgia, serif';
@@ -619,11 +619,11 @@ export function makeLanePlaqueTexture(): THREE.CanvasTexture {
   ctx.fillStyle = '#17382d';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = '600 22px "Karla Variable", sans-serif';
+  ctx.font = '500 22px "DM Mono", monospace';
   drawSpacedText(ctx, 'YOU ARE BOWLING ON', 256, 68, 5);
   ctx.font = 'italic 600 108px "Fraunces Variable", Georgia, serif';
   ctx.fillText('Lane Three', 256, 154);
-  ctx.font = '600 17px "Karla Variable", sans-serif';
+  ctx.font = '500 17px "DM Mono", monospace';
   ctx.fillStyle = '#9b5a2d';
   drawSpacedText(ctx, 'KINDLY  RETURN  THE  HOUSE  BALL', 256, 212, 3);
 

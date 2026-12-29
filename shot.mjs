@@ -1,0 +1,10 @@
+import { chromium } from 'playwright';
+const browser = await chromium.launch({executablePath: '/home/sazed/.cache/ms-playwright/chromium-1260/chrome-linux64/chrome', args:['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+const page = await browser.newPage({viewport:{width:1440,height:900}, deviceScaleFactor:1});
+const errs=[]; page.on('console',m=>{if(m.type()==='error')errs.push(m.text())}); page.on('pageerror',e=>errs.push('PAGE:'+e.message));
+await page.goto('http://127.0.0.1:5173', {waitUntil:'networkidle'});
+await page.waitForTimeout(5000);
+await page.screenshot({path:'/tmp/menu.png'});
+console.log('errors', errs.slice(0,10));
+console.log(await page.locator('#app').getAttribute('data-mode'));
+await browser.close();

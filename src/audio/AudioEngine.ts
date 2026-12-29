@@ -323,6 +323,7 @@ export class AudioEngine {
       'pin-lane': 58,
       'pin-wall': 70,
       'ball-wall': 90,
+      'ball-bumper': 70,
       'ball-gutter': 250,
     };
     const gap = gaps[kind] ?? 40;
@@ -351,10 +352,58 @@ export class AudioEngine {
     } else if (kind === 'pin-wall' || kind === 'ball-wall') {
       this.noise(0.12, 0.1, { type: 'lowpass', freq: 300, q: 0.7 });
       this.tone(82, 0.14, 0.1, { type: 'sine', endFreq: 46 });
+    } else if (kind === 'ball-bumper') {
+      // Oak rail with a brass cap: dull knock plus a short metallic ring.
+      const level = Math.min(0.34, 0.1 + s * 0.05);
+      this.tone(132, 0.12, level * 0.8, { type: 'sine', endFreq: 72, attack: 0.002 });
+      this.noise(0.07, level * 0.6, { type: 'bandpass', freq: 820 * (1 + jitter), q: 1.3 });
+      this.tone(1180 * (1 + jitter), 0.2, level * 0.16, { type: 'triangle', endFreq: 1010, attack: 0.001 });
+      this.noise(0.14, level * 0.2, { type: 'lowpass', freq: 340, q: 0.7 });
     } else if (kind === 'ball-gutter') {
       this.noise(0.2, 0.12, { type: 'lowpass', freq: 260, q: 0.7 });
       this.tone(64, 0.24, 0.12, { type: 'sine', endFreq: 40 });
     }
+  }
+
+  /** Ball-return subway: a short motor whirr followed by the ball rolling home. */
+  playReturn(): void {
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
+    const ctx = this.ctx;
+    const t0 = ctx.currentTime + 0.05;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.loop = true;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(240, t0);
+    filter.frequency.linearRampToValueAtTime(420, t0 + 0.28);
+    filter.frequency.linearRampToValueAtTime(180, t0 + 0.9);
+    filter.Q.value = 1.4;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.linearRampToValueAtTime(0.075, t0 + 0.12);
+    g.gain.setValueAtTime(0.075, t0 + 0.35);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.95);
+    src.connect(filter).connect(g).connect(this.sfxGain);
+    src.start(t0);
+    src.stop(t0 + 1.0);
+
+    const motor = ctx.createOscillator();
+    motor.type = 'triangle';
+    motor.frequency.setValueAtTime(58, t0);
+    motor.frequency.linearRampToValueAtTime(74, t0 + 0.3);
+    motor.frequency.linearRampToValueAtTime(50, t0 + 0.85);
+    const mg = ctx.createGain();
+    mg.gain.setValueAtTime(0.0001, t0);
+    mg.gain.linearRampToValueAtTime(0.035, t0 + 0.1);
+    mg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.9);
+    motor.connect(mg).connect(this.sfxGain);
+    motor.start(t0);
+    motor.stop(t0 + 0.95);
+
+    // Soft roll into the cradle stop.
+    this.tone(96, 0.16, 0.09, { type: 'sine', endFreq: 54, delay: 0.62, attack: 0.004 });
+    this.noise(0.08, 0.06, { type: 'lowpass', freq: 280, q: 0.7, delay: 0.62 });
   }
 
   playGutter(): void {

@@ -11,8 +11,14 @@ interface RollOutcome {
 }
 
 /** Advance a roll until the simulation settles (or a safety limit). */
-function simulateRoll(speed: number, aim: number, hook = 0, maxSeconds = 9): RollOutcome {
-  const physics = new BowlingPhysics(() => {});
+function simulateRoll(
+  speed: number,
+  aim: number,
+  hook = 0,
+  maxSeconds = 9,
+  rails = true,
+): RollOutcome {
+  const physics = new BowlingPhysics(() => {}, { rails });
   physics.launchBall(speed, aim, hook);
   let quietTime = 0;
   let settledAt = 0;
@@ -55,7 +61,7 @@ describe('bowling physics', () => {
   it(
     'drops a wide ball into the gutter without touching a single pin',
     () => {
-      const result = simulateRoll(8.0, 0.66);
+      const result = simulateRoll(8.0, 0.66, 0, 9, false);
       expect(result.physics.ballIsInGutter()).toBe(true);
       expect(result.down).toBe(0);
       expect(result.quiet).toBe(true);
@@ -81,6 +87,40 @@ describe('bowling physics', () => {
       // The hook bends the ball toward the pocket by roughly 10–15 cm.
       expect(hookedX).toBeLessThan(straightX - 0.08);
       expect(hookedX).toBeGreaterThan(straightX - 0.2);
+    },
+    20000,
+  );
+
+  it(
+    'bank shots bounce off the bumper rails and still reach the rack',
+    () => {
+      // A wide aim with rails up should rebound rather than gutter.
+      const result = simulateRoll(8.4, 1.9);
+      expect(result.quiet).toBe(true);
+      expect(result.physics.ballIsInGutter()).toBe(false);
+      expect(result.down).toBeGreaterThan(0);
+      expect(result.standing.length).toBeLessThan(10);
+    },
+    20000,
+  );
+
+  it(
+    'keeps only standing pins after a keep-rack sweep',
+    () => {
+      // A wide ball into the rack leaves wood standing.
+      const result = simulateRoll(8.0, 0.5);
+      expect(result.down).toBeGreaterThan(0);
+      const standingBefore = result.standing.slice();
+      expect(standingBefore.length).toBeGreaterThan(0);
+      result.physics.removeFallenPins();
+      const after = result.physics.pins.filter((p) => p.active);
+      expect(after.map((p) => p.num).sort((a, b) => a - b)).toEqual(
+        standingBefore.slice().sort((a, b) => a - b),
+      );
+      // The kept pins have not moved off their spots.
+      for (const pin of after) {
+        expect(pin.standing).toBe(true);
+      }
     },
     20000,
   );

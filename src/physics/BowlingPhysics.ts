@@ -1,5 +1,5 @@
 import * as CANNON from 'cannon-es';
-import { BALL, LANE, PIN, PIN_HOMES } from '../game/constants';
+import { BALL, BUMPER, LANE, LANE_SPAN, PIN, PIN_HOMES } from '../game/constants';
 
 export type ImpactKind =
   | 'ball-pin'
@@ -7,6 +7,7 @@ export type ImpactKind =
   | 'pin-lane'
   | 'pin-wall'
   | 'ball-wall'
+  | 'ball-bumper'
   | 'ball-gutter';
 
 export interface ImpactEvent {
@@ -18,20 +19,30 @@ export interface ImpactEvent {
 
 export type ImpactHandler = (event: ImpactEvent) => void;
 
-export interface PinSnapshot {
-  num: number;
-  active: boolean;
-  fallen: boolean;
-  /** Standing upright and still part of the rack. */
-  standing: boolean;
+export interface BallLaunch {
+  /** Release position (world space). */
+  position?: { x: number; y: number; z: number };
+  /** Release orientation; the visual ball keeps its holes aligned through release. */
+  quaternion?: { x: number; y: number; z: number; w: number };
+  /** Explicit release velocity; when omitted the ball is aimed at `lateralTarget`. */
+  velocity?: { x: number; y: number; z: number };
+  /** Extra angular velocity (rad/s) added on top of true rolling. */
+  angularVelocity?: { x: number; y: number; z: number };
+}
+
+export interface TrajectoryPoint {
   x: number;
-  y: number;
   z: number;
 }
 
 interface BodyTag {
-  type: 'ball' | 'pin' | 'lane' | 'gutter' | 'wall' | 'pit' | 'deck';
+  type: 'ball' | 'pin' | 'lane' | 'gutter' | 'wall' | 'bumper' | 'pit' | 'deck';
   pin?: number;
+}
+
+export interface PhysicsOptions {
+  /** True = physical oak bumper rails (bank shots); false = open gutters. */
+  rails?: boolean;
 }
 
 const UP = new CANNON.Vec3(0, 1, 0);
@@ -42,8 +53,13 @@ const UP = new CANNON.Vec3(0, 1, 0);
  * Only the ball and up to ten pins are dynamic. The lane, gutters, pit and
  * kickbacks are static boxes; contact materials are tuned so the ball rolls
  * with true rolling angular velocity and pins topple from real collisions.
+ *
+ * One instance owns one physical lane. All positions are world-space; the lane
+ * geometry itself sits at the lane's centre X (see LANE_SPAN.centerX).
  */
 export class BowlingPhysics {
+  readonly laneIndex: number;
+  readonly laneCenterX: number;
   readonly world: CANNON.World;
   readonly ball: CANNON.Body;
 
@@ -52,7 +68,8 @@ export class BowlingPhysics {
   private readonly pinDownFlags: boolean[] = [];
   private readonly pinActiveFlags: boolean[] = [];
   private readonly tags = new Map<number, BodyTag>();
-  private readonly ballStart = new CANNON.Vec3(0, BALL.radius + 0.002, BALL.startZ);
+  private readonly railBodies: CANNON.Body[] = [];
+  private railsEnabled: boolean;
 
   private accumulator = 0;
   private readonly fixedStep = 1 / 120;
@@ -61,7 +78,14 @@ export class BowlingPhysics {
   private gutterAnnounced = false;
   private inGutter = false;
 
-  constructor(private readonly onImpact: ImpactHandler) {
+  constructor(
+    private readonly onImpact: ImpactHandler,
+    laneIndex: number,
+    options: PhysicsOptions = {},
+  ) {
+    this.laneIndex = laneIndex;
+    this.laneCenterX = LANE_SPAN.centerX(laneIndex);
+    this.railsEnabled = options.rails ?? true;
     this.world = new CANNON.World({ gravity: new CANNON.Vec3(0, -9.82, 0) });
     this.world.broadphase = new CANNON.SAPBroadphase(this.world);
     (this.world.broadphase as CANNON.SAPBroadphase).axisIndex = 2;
@@ -74,6 +98,7 @@ export class BowlingPhysics {
     const pinMat = new CANNON.Material('pin');
     const laneMat = new CANNON.Material('lane');
     const wallMat = new CANNON.Material('wall');
+    const bumperMat = new CANNON.Material('bumper');
 
     const contact = (
       a: CANNON.Material,
@@ -92,22 +117,22 @@ export class BowlingPhysics {
         }),
       );
 
-    // Low ball/lane friction keeps the pre-set rolling motion alive.
     contact(ballMat, laneMat, 0.035, 0.04);
-    // Lively but not pinball-like ball/pin and pin/pin response.
     contact(ballMat, pinMat, 0.004, 0.50);
     contact(pinMat, pinMat, 0.08, 0.48);
     contact(pinMat, laneMat, 0.28, 0.16);
     contact(ballMat, wallMat, 0.03, 0.12);
     contact(pinMat, wallMat, 0.16, 0.28);
+    contact(ballMat, bumperMat, 0.045, 0.78);
+    contact(pinMat, bumperMat, 0.2, 0.26);
     this.world.defaultContactMaterial.friction = 0.25;
     this.world.defaultContactMaterial.restitution = 0.12;
 
-    this.buildStaticWorld(laneMat, wallMat);
+    this.buildStaticWorld(laneMat, wallMat, bumperMat);
     this.ball = this.buildBall(ballMat);
 
     for (const home of PIN_HOMES) {
-      const body = this.buildPinBody(pinMat, home.x, home.z);
+      const body = this.buildPinBody(pinMat, this.laneCenterX + home.x, home.z);
       this.pinBodies.push(body);
       this.pinDownFlags.push(false);
       this.pinActiveFlags.push(true);
@@ -118,19 +143,20 @@ export class BowlingPhysics {
         active: true,
         fallen: false,
         standing: true,
-        x: home.x,
+        x: this.laneCenterX + home.x,
         y: PIN.com,
         z: home.z,
       });
     }
 
-    this.world.addEventListener('collide', this.handleCollide as never);
+    this.ball.addEventListener('collide', this.handleCollide as never);
+    for (const body of this.pinBodies) body.addEventListener('collide', this.handleCollide as never);
     this.resetBall();
     this.syncSnapshots();
   }
 
   // ---------------------------------------------------------------------------
-  // Static geometry
+  // Static geometry (one lane)
   // ---------------------------------------------------------------------------
 
   private addStaticBox(
@@ -155,14 +181,19 @@ export class BowlingPhysics {
     return body;
   }
 
-  private buildStaticWorld(laneMat: CANNON.Material, wallMat: CANNON.Material): void {
+  private buildStaticWorld(
+    laneMat: CANNON.Material,
+    wallMat: CANNON.Material,
+    bumperMat: CANNON.Material,
+  ): void {
+    const cx = this.laneCenterX;
     const zStart = LANE.approachStartZ;
     const zEnd = LANE.deckEndZ;
     const length = zStart - zEnd;
     const centerZ = (zStart + zEnd) / 2;
 
     // The lane (also the approach floor) — top surface is y = 0.
-    this.addStaticBox(LANE.halfWidth, 0.25, length / 2, 0, -0.25, centerZ, laneMat, {
+    this.addStaticBox(LANE.halfWidth, 0.25, length / 2, cx, -0.25, centerZ, laneMat, {
       type: 'lane',
     });
 
@@ -170,10 +201,10 @@ export class BowlingPhysics {
     const pitLength = LANE.deckEndZ - LANE.pitEndZ;
     const pitCenter = (LANE.deckEndZ + LANE.pitEndZ) / 2;
     const pitFloorTop = LANE.pitFloorY;
-    this.addStaticBox(0.82, 0.1, pitLength / 2, 0, pitFloorTop - 0.1, pitCenter, wallMat, {
+    this.addStaticBox(0.82, 0.1, pitLength / 2, cx, pitFloorTop - 0.1, pitCenter, wallMat, {
       type: 'pit',
     });
-    this.addStaticBox(0.82, 1.2, 0.06, 0, pitFloorTop + 1.0, LANE.pitEndZ - 0.06, wallMat, {
+    this.addStaticBox(0.82, 1.2, 0.06, cx, pitFloorTop + 1.0, LANE.pitEndZ - 0.06, wallMat, {
       type: 'wall',
     });
 
@@ -187,7 +218,7 @@ export class BowlingPhysics {
         LANE.gutterWidth / 2 + 0.01,
         0.08,
         length / 2,
-        side * gutterCenterX,
+        cx + side * gutterCenterX,
         gutterFloorTop - 0.08,
         centerZ,
         laneMat,
@@ -203,13 +234,54 @@ export class BowlingPhysics {
         0.04,
         1.15,
         wallLen / 2,
-        side * wallCenterX,
+        cx + side * wallCenterX,
         0.65,
         (wallZStart + wallZEnd) / 2,
         wallMat,
         { type: 'wall' },
       );
+
+      // Physical bumper-rail bodies. Their inner faces sit exactly on the lane
+      // edge (x = ±halfWidth relative to the lane centre) so the visible oak
+      // rails match what the ball hits.
+      const railZStart = 0.34;
+      const railZEnd = LANE.deckEndZ + 0.04;
+      const railHalfZ = (railZStart - railZEnd) / 2;
+      const railBody = this.addStaticBox(
+        BUMPER.halfWidth,
+        BUMPER.height / 2,
+        railHalfZ,
+        cx + side * (LANE.halfWidth + BUMPER.halfWidth),
+        BUMPER.height / 2,
+        (railZStart + railZEnd) / 2,
+        bumperMat,
+        { type: 'bumper' },
+      );
+      this.railBodies.push(railBody);
     }
+    this.applyRailBodies();
+  }
+
+  private applyRailBodies(): void {
+    for (const body of this.railBodies) {
+      const inWorld = this.world.bodies.includes(body);
+      if (this.railsEnabled && !inWorld) {
+        this.world.addBody(body);
+      } else if (!this.railsEnabled && inWorld) {
+        this.world.removeBody(body);
+      }
+    }
+  }
+
+  /** Switch between bumper rails and open gutters. */
+  setRails(enabled: boolean): void {
+    if (this.railsEnabled === enabled) return;
+    this.railsEnabled = enabled;
+    this.applyRailBodies();
+  }
+
+  get hasRails(): boolean {
+    return this.railsEnabled;
   }
 
   // ---------------------------------------------------------------------------
@@ -221,7 +293,7 @@ export class BowlingPhysics {
       mass: BALL.mass,
       material,
       shape: new CANNON.Sphere(BALL.radius),
-      position: this.ballStart.clone(),
+      position: new CANNON.Vec3(this.laneCenterX, BALL.radius + 0.002, BALL.startZ),
       linearDamping: 0.003,
       angularDamping: 0.012,
       allowSleep: true,
@@ -261,9 +333,9 @@ export class BowlingPhysics {
 
   resetBall(): void {
     const body = this.ball;
-    body.position.copy(this.ballStart);
-    body.previousPosition.copy(this.ballStart);
-    body.interpolatedPosition.copy(this.ballStart);
+    body.position.set(this.laneCenterX, BALL.radius + 0.002, BALL.startZ);
+    body.previousPosition.copy(body.position);
+    body.interpolatedPosition.copy(body.position);
     body.quaternion.set(0, 0, 0, 1);
     body.previousQuaternion.copy(body.quaternion);
     body.interpolatedQuaternion.copy(body.quaternion);
@@ -279,20 +351,42 @@ export class BowlingPhysics {
     this.accumulator = 0;
   }
 
-  /** Send the ball down the lane toward a lateral target at the headpin. */
-  launchBall(speed: number, lateralTarget: number, hook: number): void {
+  /**
+   * Send the ball down the lane toward a lateral target at the headpin.
+   * `lateralTarget` is relative to the lane centre (negative = left).
+   */
+  launchBall(speed: number, lateralTarget: number, hook: number, launch?: BallLaunch): void {
     const body = this.ball;
-    const dx = lateralTarget - body.position.x;
+    const targetX = this.laneCenterX + lateralTarget;
+    if (launch?.position) {
+      body.position.set(launch.position.x, launch.position.y, launch.position.z);
+      body.previousPosition.copy(body.position);
+      body.interpolatedPosition.copy(body.position);
+    }
+    if (launch?.quaternion) {
+      const q = launch.quaternion;
+      body.quaternion.set(q.x, q.y, q.z, q.w);
+      body.quaternion.normalize();
+      body.previousQuaternion.copy(body.quaternion);
+      body.interpolatedQuaternion.copy(body.quaternion);
+    }
+    const dx = targetX - body.position.x;
     const dz = LANE.headPinZ - body.position.z;
     const len = Math.hypot(dx, dz);
+    const vx = launch?.velocity ? launch.velocity.x : (dx / len) * speed;
+    const vy = launch?.velocity ? launch.velocity.y : 0;
+    const vz = launch?.velocity ? launch.velocity.z : (dz / len) * speed;
 
     body.wakeUp();
-    body.velocity.set((dx / len) * speed, 0, (dz / len) * speed);
+    body.velocity.set(vx, vy, vz);
     // True rolling without slipping along the actual launch direction:
     // omega = (-vz / R, 0, vx / R) for a ball of radius R moving on -Y.
-    const vx = (dx / len) * speed;
-    const vz = (dz / len) * speed;
-    body.angularVelocity.set(vz / BALL.radius, 0, -vx / BALL.radius);
+    const extra = launch?.angularVelocity;
+    body.angularVelocity.set(
+      vz / BALL.radius + (extra?.x ?? 0),
+      extra?.y ?? 0,
+      -vx / BALL.radius + (extra?.z ?? 0),
+    );
     body.force.setZero();
     body.torque.setZero();
     this.hook = hook;
@@ -304,7 +398,7 @@ export class BowlingPhysics {
 
   /**
    * Advance the simulation with a fixed 120 Hz internal clock.
-   * Call only while the game is active.
+   * Call only while a ball is rolling on this lane.
    */
   step(dt: number): void {
     if (!this.rolling) return;
@@ -326,10 +420,11 @@ export class BowlingPhysics {
   private applyRollingForces(): void {
     if (this.hook === 0) return;
     const body = this.ball;
+    const rx = body.position.x - this.laneCenterX;
     const onLane =
       body.position.y < BALL.radius + 0.045 &&
       body.position.y > BALL.radius - 0.04 &&
-      Math.abs(body.position.x) < LANE.halfWidth - 0.015 &&
+      Math.abs(rx) < LANE.halfWidth - 0.015 &&
       body.position.z > LANE.headPinZ + 0.2 &&
       body.position.z < BALL.startZ + 0.1;
     if (!onLane) return;
@@ -340,10 +435,11 @@ export class BowlingPhysics {
     const b = this.ball;
     // Only the lane itself counts: past the deck the ball is falling into
     // the pit, which also sits below lane level and must not read as a gutter.
+    const rx = Math.abs(b.position.x - this.laneCenterX);
     const inGutterNow =
       b.position.z < BALL.startZ - 0.3 &&
       b.position.z > LANE.deckEndZ + 0.02 &&
-      Math.abs(b.position.x) > LANE.halfWidth + 0.06 &&
+      rx > LANE.halfWidth + 0.06 &&
       b.position.y < BALL.radius - 0.05;
     if (inGutterNow && !this.inGutter) {
       this.inGutter = true;
@@ -357,6 +453,14 @@ export class BowlingPhysics {
   /** True once the ball has dropped into a gutter. */
   ballIsInGutter(): boolean {
     return this.inGutter;
+  }
+
+  /** True when the ball has essentially settled. */
+  isQuiet(threshold: number): boolean {
+    return (
+      this.ball.velocity.length() < threshold &&
+      this.ball.angularVelocity.length() < threshold * 0.5
+    );
   }
 
   get isRolling(): boolean {
@@ -395,7 +499,7 @@ export class BowlingPhysics {
     const home = PIN_HOMES[index];
     const up = body.quaternion.vmult(UP, new CANNON.Vec3());
     const tilt = Math.acos(Math.max(-1, Math.min(1, up.y)));
-    const displacement = Math.hypot(body.position.x - home.x, body.position.z - home.z);
+    const displacement = Math.hypot(body.position.x - (this.laneCenterX + home.x), body.position.z - home.z);
     return (
       tilt > PIN.downTilt ||
       body.position.y < PIN.com - PIN.downDrop ||
@@ -433,7 +537,7 @@ export class BowlingPhysics {
     for (let i = 0; i < this.pinBodies.length; i++) {
       const home = PIN_HOMES[i];
       const body = this.pinBodies[i];
-      body.position.set(home.x, PIN.com, home.z);
+      body.position.set(this.laneCenterX + home.x, PIN.com, home.z);
       body.previousPosition.copy(body.position);
       body.interpolatedPosition.copy(body.position);
       body.quaternion.set(0, 0, 0, 1);
@@ -471,25 +575,23 @@ export class BowlingPhysics {
     this.syncSnapshots();
   }
 
-  /** Keep only standing pins after a sweep; returns the standing count. */
-  standingCount(): number {
-    let count = 0;
+  syncSnapshots(): void {
     for (let i = 0; i < this.pinBodies.length; i++) {
-      if (this.pinActiveFlags[i] && !this.pinDownFlags[i]) count++;
+      const body = this.pinBodies[i];
+      const snap = this.pins[i];
+      if (!this.pinActiveFlags[i]) {
+        snap.active = false;
+        continue;
+      }
+      snap.active = true;
+      snap.x = body.position.x;
+      snap.y = body.position.y;
+      snap.z = body.position.z;
+      snap.fallen = this.pinDownFlags[i];
+      snap.standing = !this.pinDownFlags[i] && !this.isPinBodyDown(i);
     }
-    return count;
   }
 
-  pinIsActive(pinNumber: number): boolean {
-    return this.pinActiveFlags[pinNumber - 1] ?? false;
-  }
-
-  pinIsStanding(pinNumber: number): boolean {
-    const i = pinNumber - 1;
-    return this.pinActiveFlags[i] && !this.pinDownFlags[i];
-  }
-
-  /** Copy each pin body's orientation into a flat x,y,z,w buffer for rendering. */
   getPinQuaternions(out: Float32Array): void {
     for (let i = 0; i < this.pinBodies.length; i++) {
       const q = this.pinBodies[i].quaternion;
@@ -500,86 +602,225 @@ export class BowlingPhysics {
     }
   }
 
-  /** Highest linear/angular speed among the ball and active pins. */
-  maxDynamicSpeed(): number {
-    const ballInPit = this.ball.position.z < LANE.deckEndZ - 0.1 && this.ball.position.y < 0;
-    // A ball rattling to rest in the hidden pit should not hold up the game.
-    const ballSpeed = ballInPit
-      ? Math.max(0, this.ball.velocity.length() - 0.45)
-      : this.ball.velocity.length() + this.ball.angularVelocity.length() * BALL.radius;
-    let max = ballSpeed;
-    const up = new CANNON.Vec3();
-    for (let i = 0; i < this.pinBodies.length; i++) {
-      if (!this.pinActiveFlags[i]) continue;
-      const body = this.pinBodies[i];
-      body.quaternion.vmult(UP, up);
-      // Only pins that are still plausibly standing (or in the air above the
-      // deck) can affect the outcome. Pins already down in the pit or
-      // committed to a fall must never delay the next roll.
-      const offDeck = body.position.z < LANE.deckEndZ - 0.02 || body.position.y < -0.03;
-      const committed = up.y < 0.86;
-      if (offDeck || committed) continue;
-      const speed = body.velocity.length() + body.angularVelocity.length() * 0.19;
-      if (speed > max) max = speed;
-    }
-    return max;
-  }
-
-  /** True when every dynamic body has effectively stopped. */
-  isQuiet(maxSpeed = 0.09): boolean {
-    if (this.ball.position.z > LANE.deckEndZ + 0.1) {
-      if (this.ball.velocity.length() > 0.3) return false;
-    }
-    return this.maxDynamicSpeed() < maxSpeed;
-  }
-
-  /** Physics world step time, useful for diagnostics. */
-  get rollingAccumulator(): number {
-    return this.accumulator;
-  }
-
   // ---------------------------------------------------------------------------
-  // Syncing and collisions
+  // Trajectory prediction (real physics, not a clamped line)
   // ---------------------------------------------------------------------------
+}
 
-  private syncSnapshots(): void {
-    for (let i = 0; i < this.pinBodies.length; i++) {
-      const body = this.pinBodies[i];
-      const snap = this.pins[i];
-      snap.active = this.pinActiveFlags[i];
-      snap.fallen = this.pinDownFlags[i];
-      snap.standing = snap.active && !snap.fallen;
-      snap.x = body.position.x;
-      snap.y = body.position.y;
-      snap.z = body.position.z;
-    }
-  }
+export interface PinSnapshot {
+  num: number;
+  active: boolean;
+  fallen: boolean;
+  /** Standing upright and still part of the rack. */
+  standing: boolean;
+  x: number;
+  y: number;
+  z: number;
+}
 
-  private handleCollide = (event: { bodyA: CANNON.Body; bodyB: CANNON.Body; contact: CANNON.ContactEquation }): void => {
-    const { bodyA, bodyB, contact } = event;
-    const tagA = this.tags.get(bodyA.id);
-    const tagB = this.tags.get(bodyB.id);
-    if (!tagA || !tagB) return;
-    const strength = Math.abs(contact.getImpactVelocityAlongNormal());
-    if (strength < 0.22) return;
+/**
+ * Predictor worlds are static-only replicas of each lane's playable geometry.
+ * A scratch ball is launched into them and stepped with the same contact
+ * materials, so the preview shows genuine bumper rebounds, hook curve and
+ * gutter drop instead of an analytic guess.
+ */
+const predictorWorlds: CANNON.World[] = [];
+const predictorBalls: CANNON.Body[] = [];
+let predictorBuilt = false;
 
-    const a = tagA.type;
-    const b = tagB.type;
-    const is = (x: BodyTag['type'], y: BodyTag['type']) =>
-      (a === x && b === y) || (a === y && b === x);
+function ensurePredictorWorlds(): void {
+  if (predictorBuilt) return;
+  predictorBuilt = true;
 
-    if (is('ball', 'pin')) {
-      const pin = tagA.type === 'pin' ? tagA.pin : tagB.pin;
-      this.onImpact({ kind: 'ball-pin', strength, pin });
-    } else if (is('pin', 'pin')) {
-      // Report once per pair event; cannon fires once per contact pair.
-      this.onImpact({ kind: 'pin-pin', strength });
-    } else if (is('pin', 'lane') || is('pin', 'gutter') || is('pin', 'pit')) {
-      if (strength > 0.45) this.onImpact({ kind: 'pin-lane', strength });
-    } else if (is('pin', 'wall')) {
-      if (strength > 0.6) this.onImpact({ kind: 'pin-wall', strength });
-    } else if (is('ball', 'wall') && strength > 0.8) {
-      this.onImpact({ kind: 'ball-wall', strength });
+  const ballMat = new CANNON.Material('pred-ball');
+  const laneMat = new CANNON.Material('pred-lane');
+  const wallMat = new CANNON.Material('pred-wall');
+  const bumperMat = new CANNON.Material('pred-bumper');
+
+  const addContact = (a: CANNON.Material, b: CANNON.Material, friction: number, restitution: number): void => {
+    for (let i = 0; i < LANE_SPAN.count; i++) {
+      const w = predictorWorlds[i];
+      if (w) {
+        w.addContactMaterial(
+          new CANNON.ContactMaterial(a, b, {
+            friction,
+            restitution,
+            contactEquationStiffness: 1e7,
+            contactEquationRelaxation: 3,
+            frictionEquationStiffness: 1e7,
+            frictionEquationRelaxation: 3,
+          }),
+        );
+      }
     }
   };
+
+  addContact(ballMat, laneMat, 0.035, 0.04);
+  addContact(ballMat, wallMat, 0.03, 0.12);
+  addContact(ballMat, bumperMat, 0.045, 0.78);
+
+  for (let i = 0; i < LANE_SPAN.count; i++) {
+    const cx = LANE_SPAN.centerX(i);
+    const world = new CANNON.World({ gravity: new CANNON.Vec3(0, -9.82, 0) });
+    world.broadphase = new CANNON.SAPBroadphase(world);
+    (world.broadphase as CANNON.SAPBroadphase).axisIndex = 2;
+    world.allowSleep = false;
+    predictorWorlds.push(world);
+
+    const addBox = (
+      hx: number,
+      hy: number,
+      hz: number,
+      x: number,
+      y: number,
+      z: number,
+      mat: CANNON.Material,
+    ): void => {
+      const body = new CANNON.Body({
+        mass: 0,
+        material: mat,
+        type: CANNON.Body.STATIC,
+        shape: new CANNON.Box(new CANNON.Vec3(hx, hy, hz)),
+        position: new CANNON.Vec3(x, y, z),
+      });
+      world.addBody(body);
+    };
+
+    const zStart = LANE.approachStartZ;
+    const zEnd = LANE.deckEndZ;
+    const length = zStart - zEnd;
+    const centerZ = (zStart + zEnd) / 2;
+    addBox(LANE.halfWidth, 0.25, length / 2, cx, -0.25, centerZ, laneMat);
+
+    const pitLength = LANE.deckEndZ - LANE.pitEndZ;
+    const pitCenter = (LANE.deckEndZ + LANE.pitEndZ) / 2;
+    addBox(0.82, 0.1, pitLength / 2, cx, LANE.pitFloorY - 0.1, pitCenter, wallMat);
+    addBox(0.82, 1.2, 0.06, cx, LANE.pitFloorY + 1.0, LANE.pitEndZ - 0.06, wallMat);
+
+    const gutterCenterX = LANE.halfWidth + LANE.gutterWidth / 2;
+    const wallCenterX = LANE.outerWallX + 0.035;
+    for (const side of [-1, 1]) {
+      addBox(
+        LANE.gutterWidth / 2 + 0.01,
+        0.08,
+        length / 2,
+        cx + side * gutterCenterX,
+        LANE.gutterTopY - 0.08,
+        centerZ,
+        laneMat,
+      );
+      const wallZStart = zStart;
+      const wallZEnd = LANE.pitEndZ - 0.1;
+      addBox(
+        0.04,
+        1.15,
+        (wallZStart - wallZEnd) / 2,
+        cx + side * wallCenterX,
+        0.65,
+        (wallZStart + wallZEnd) / 2,
+        wallMat,
+      );
+    }
+
+    const ball = new CANNON.Body({
+      mass: BALL.mass,
+      material: ballMat,
+      shape: new CANNON.Sphere(BALL.radius),
+      linearDamping: 0.003,
+      angularDamping: 0.012,
+      allowSleep: true,
+    });
+    predictorBalls.push(ball);
+    world.addBody(ball);
+  }
+}
+
+/**
+ * Simulate one throw with the real physics engine and return the ball's
+ * centre points along the way, in world space, starting at the release point.
+ *
+ * The path stops when the ball leaves the playable geometry (past the outer
+ * kickback walls or into the pit) or comes to rest, so the preview never
+ * drifts outside the lane and its bumpers.
+ */
+export function predictTrajectory(
+  laneIndex: number,
+  speed: number,
+  lateralTarget: number,
+  hook: number,
+  launch: {
+    position: { x: number; y: number; z: number };
+    quaternion?: { x: number; y: number; z: number; w: number };
+    velocity?: { x: number; y: number; z: number };
+  },
+): TrajectoryPoint[] {
+  ensurePredictorWorlds();
+  const cx = LANE_SPAN.centerX(laneIndex);
+  const world = predictorWorlds[laneIndex];
+  const ball = predictorBalls[laneIndex];
+
+  ball.position.set(cx, BALL.radius + 0.002, BALL.startZ);
+  ball.previousPosition.copy(ball.position);
+  ball.interpolatedPosition.copy(ball.position);
+  ball.quaternion.set(0, 0, 0, 1);
+  ball.velocity.setZero();
+  ball.angularVelocity.setZero();
+  ball.force.setZero();
+  ball.torque.setZero();
+  ball.wakeUp();
+
+  const targetX = cx + lateralTarget;
+  if (launch.position) {
+    ball.position.set(launch.position.x, launch.position.y, launch.position.z);
+    ball.previousPosition.copy(ball.position);
+    ball.interpolatedPosition.copy(ball.position);
+  }
+  const dx = targetX - ball.position.x;
+  const dz = LANE.headPinZ - ball.position.z;
+  const len = Math.hypot(dx, dz);
+  const vx = launch.velocity ? launch.velocity.x : (dx / len) * speed;
+  const vy = launch.velocity ? launch.velocity.y : 0;
+  const vz = launch.velocity ? launch.velocity.z : (dz / len) * speed;
+  ball.velocity.set(vx, vy, vz);
+  ball.angularVelocity.set(vz / BALL.radius, 0, -vx / BALL.radius);
+
+  const points: TrajectoryPoint[] = [];
+  const outerLimit = Math.abs(LANE_SPAN.outerWallX(laneIndex)) + 0.05;
+  const recordInterval = 0.05;
+  let accumulator = 0;
+  let lastRecord = -recordInterval;
+  const fixedStep = 1 / 120;
+  const maxTime = 5;
+  let time = 0;
+
+  while (time < maxTime) {
+    const stepDt = Math.min(fixedStep, maxTime - time);
+    // Hook force: same rule as the live simulation, lane-relative.
+    if (hook !== 0) {
+      const rx = ball.position.x - cx;
+      const onLane =
+        ball.position.y < BALL.radius + 0.045 &&
+        ball.position.y > BALL.radius - 0.04 &&
+        Math.abs(rx) < LANE.halfWidth - 0.015 &&
+        ball.position.z > LANE.headPinZ + 0.2 &&
+        ball.position.z < BALL.startZ + 0.1;
+      if (onLane) ball.force.x += hook * BALL.hookAcceleration * BALL.mass;
+    }
+    world.step(fixedStep);
+    time += stepDt;
+    accumulator += stepDt;
+
+    if (accumulator >= lastRecord + recordInterval || time >= maxTime) {
+      points.push({ x: ball.position.x, z: ball.position.z });
+      lastRecord = time;
+      accumulator = 0;
+    }
+
+    const rx = Math.abs(ball.position.x - cx);
+    const stopped = ball.velocity.lengthSquared() < 0.0004 && ball.position.z < BALL.startZ - 1;
+    const outOfPlay = rx > outerLimit || ball.position.z < LANE.pitEndZ - 0.5;
+    if (stopped || outOfPlay) break;
+  }
+
+  return points;
 }

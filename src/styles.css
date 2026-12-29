@@ -26,11 +26,23 @@
   --line-strong: rgba(243, 231, 208, 0.3);
   --line-dark: rgba(24, 41, 32, 0.2);
   --display: 'Fraunces Variable', 'Iowan Old Style', 'Palatino Linotype', Georgia, serif;
-  --sans: 'Karla Variable', 'Avenir Next', 'Helvetica Neue', Arial, sans-serif;
+  --sans: 'DM Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  --mono: 'DM Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
   --pad: clamp(20px, 4vw, 58px);
   --ease-out: cubic-bezier(0.2, 0.72, 0.2, 1);
   --paper-noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='0.42'/%3E%3C/svg%3E");
   --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.35'/%3E%3C/svg%3E");
+  --cozy: 'Cozy Autumns', 'Comic Sans MS', 'Chalkboard SE', cursive;
+}
+
+@font-face {
+  font-family: 'Cozy Autumns';
+  src: url('/fonts/cozy-autumns.woff') format('woff'),
+       url('/fonts/cozy-autumns.ttf') format('truetype'),
+       url('/fonts/cozy-autumns.otf') format('opentype');
+  font-weight: normal;
+  font-style: normal;
+  font-display: swap;
 }
 
 *,
@@ -57,6 +69,7 @@ body {
 
 body {
   font-family: var(--sans);
+  font-synthesis: none;
   font-size: 16px;
   line-height: 1.45;
   overscroll-behavior: none;
@@ -93,7 +106,7 @@ kbd {
   border-radius: 2px;
   font-family: var(--sans);
   font-size: 0.62rem;
-  font-weight: 700;
+  font-weight: 500;
   line-height: 1.15;
   letter-spacing: 0.04em;
   opacity: 0.82;
@@ -237,7 +250,7 @@ kbd {
 .boot-sub {
   margin: 8px 0 0;
   font-size: 0.68rem;
-  font-weight: 700;
+  font-weight: 500;
   letter-spacing: 0.2em;
   text-transform: uppercase;
   color: var(--cream-faint);
@@ -273,7 +286,7 @@ kbd {
   margin: 0;
   font-family: var(--sans);
   font-size: 0.68rem;
-  font-weight: 800;
+  font-weight: 500;
   letter-spacing: 0.21em;
   line-height: 1.5;
   text-transform: uppercase;
@@ -321,7 +334,7 @@ kbd {
 
 .brand-lane {
   font-size: 0.62rem;
-  font-weight: 800;
+  font-weight: 500;
   letter-spacing: 0.19em;
   text-transform: uppercase;
   color: var(--cream-faint);
@@ -340,7 +353,7 @@ kbd {
   background: none;
   font-family: var(--sans);
   font-size: 0.92rem;
-  font-weight: 800;
+  font-weight: 500;
   letter-spacing: 0.01em;
   cursor: pointer;
   transition:
@@ -421,7 +434,7 @@ kbd {
   background: none;
   color: var(--cream-dim);
   font-size: 0.82rem;
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
   transition: color 0.2s ease, border-color 0.2s ease;
 }
@@ -460,7 +473,7 @@ kbd {
   align-items: center;
   gap: 9px;
   font-size: 0.62rem;
-  font-weight: 800;
+  font-weight: 500;
   letter-spacing: 0.2em;
   text-transform: uppercase;
   color: #d9c4a0;
@@ -556,7 +569,7 @@ kbd {
 
 .stub-label {
   font-size: 0.6rem;
-  font-weight: 800;
+  font-weight: 500;
   letter-spacing: 0.2em;
   text-transform: uppercase;
   color: #d7b888;
@@ -574,7 +587,7 @@ kbd {
 .stub-note {
   grid-column: 1 / -1;
   font-size: 0.6rem;
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: rgba(243, 231, 208, 0.38);
@@ -583,7 +596,7 @@ kbd {
 .menu-foot-note {
   margin: 0;
   font-size: 0.6rem;
-  font-weight: 700;
+  font-weight: 500;
   letter-spacing: 0.17em;
   text-transform: uppercase;
   color: rgba(243, 231, 208, 0.4);
@@ -665,11 +678,12 @@ kbd {
 }
 
 .stat dt {
-  font-size: 0.56rem;
-  font-weight: 800;
-  letter-spacing: 0.17em;
-  text-transform: uppercase;
-  color: rgba(243, 231, 208, 0.5);
+  font-family: var(--cozy);
+  font-size: 0.62rem;
+  font-weight: 400;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  color: rgba(243, 231, 208, 0.55);
 }
 
 .stat dd {
@@ -686,14 +700,14 @@ kbd {
   margin-left: 2px;
   font-family: var(--sans);
   font-size: 0.62rem;
-  font-weight: 700;
+  font-weight: 500;
   color: rgba(243, 231, 208, 0.42);
 }
 
 .stat--score dd {
   min-width: 2.1ch;
   font-size: 1.65rem;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--amber-bright);
 }
 
@@ -713,7 +727,7 @@ kbd {
   background: rgba(8, 21, 16, 0.9);
   color: var(--cream);
   font-size: 0.76rem;
-  font-weight: 700;
+  font-weight: 500;
   letter-spacing: 0.03em;
   cursor: pointer;
   transition: border-color 0.2s ease, color 0.2s ease, background-color 0.2s ease;
@@ -798,7 +812,7 @@ kbd {
 .sc-num {
   font-family: var(--sans);
   font-size: 0.55rem;
-  font-weight: 800;
+  font-weight: 500;
   letter-spacing: 0.1em;
   color: rgba(24, 41, 32, 0.5);
   line-height: 1;
@@ -818,7 +832,7 @@ kbd {
   border-left: 1px solid rgba(40, 31, 21, 0.17);
   font-family: var(--display);
   font-size: 0.93rem;
-  font-weight: 620;
+  font-weight: 500;
   font-style: normal;
   line-height: 1;
   color: #1c2d25;
@@ -831,7 +845,7 @@ kbd {
 
 .sc-mark.is-mark {
   color: var(--rust);
-  font-weight: 700;
+  font-weight: 500;
 }
 
 .sc-mark.is-zero {
@@ -916,10 +930,11 @@ kbd {
 }
 
 .console-label {
-  font-size: 0.56rem;
-  font-weight: 800;
-  letter-spacing: 0.2em;
-  text-transform: uppercase;
+  font-family: var(--cozy);
+  font-size: 0.62rem;
+  font-weight: 400;
+  letter-spacing: 0.02em;
+  text-transform: none;
   color: #d8b075;
 }
 
@@ -1066,7 +1081,7 @@ kbd {
   gap: 3px;
   margin: 6px 0 0;
   font-size: 0.61rem;
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: 0.05em;
   color: rgba(243, 231, 208, 0.4);
   white-space: nowrap;
@@ -1204,7 +1219,7 @@ kbd {
 
 .bowl-btn-main {
   font-size: 0.88rem;
-  font-weight: 800;
+  font-weight: 500;
   letter-spacing: 0.01em;
   line-height: 1.2;
 }
@@ -1214,7 +1229,7 @@ kbd {
   align-items: center;
   gap: 5px;
   font-size: 0.62rem;
-  font-weight: 650;
+  font-weight: 500;
   line-height: 1.2;
   opacity: 0.72;
 }
@@ -1305,7 +1320,7 @@ kbd {
 .toast-kicker {
   margin: 0 0 5px;
   font-size: 0.65rem;
-  font-weight: 800;
+  font-weight: 500;
   letter-spacing: 0.26em;
   text-transform: uppercase;
   color: var(--amber-bright);
@@ -1415,7 +1430,7 @@ kbd {
   padding-top: 16px;
   border-top: 1px solid rgba(243, 231, 208, 0.12);
   font-size: 0.64rem;
-  font-weight: 700;
+  font-weight: 500;
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: rgba(243, 231, 208, 0.48);
@@ -1500,7 +1515,7 @@ kbd {
   grid-column: 1 / -1;
   margin-bottom: 4px;
   font-size: 0.62rem;
-  font-weight: 800;
+  font-weight: 500;
   letter-spacing: 0.2em;
   text-transform: uppercase;
   color: var(--amber);
@@ -1519,7 +1534,7 @@ kbd {
 .result-score-outof {
   padding-bottom: 6px;
   font-size: 0.74rem;
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: 0.05em;
   color: rgba(243, 231, 208, 0.52);
 }
@@ -1538,7 +1553,7 @@ kbd {
   min-height: 1.4em;
   margin: 12px 0 0;
   font-size: 0.85rem;
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: 0.01em;
   color: var(--cream-dim);
 }
@@ -1561,7 +1576,7 @@ kbd {
 
 .result-stats dt {
   font-size: 0.56rem;
-  font-weight: 800;
+  font-weight: 500;
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: rgba(243, 231, 208, 0.48);
@@ -1621,7 +1636,7 @@ kbd {
 .sheet-kicker {
   margin: 0 0 6px;
   font-size: 0.6rem;
-  font-weight: 800;
+  font-weight: 500;
   letter-spacing: 0.19em;
   text-transform: uppercase;
   color: #99622f;
@@ -1641,7 +1656,7 @@ kbd {
   margin: 0;
   padding-bottom: 2px;
   font-size: 0.62rem;
-  font-weight: 800;
+  font-weight: 500;
   letter-spacing: 0.15em;
   text-transform: uppercase;
   color: rgba(24, 41, 32, 0.55);
@@ -1688,7 +1703,7 @@ kbd {
   padding-bottom: 7px;
   border-bottom: 1px solid rgba(24, 41, 32, 0.28);
   font-size: 0.56rem;
-  font-weight: 800;
+  font-weight: 500;
   letter-spacing: 0.18em;
   text-transform: uppercase;
   color: #7d6e59;
@@ -1729,7 +1744,7 @@ kbd {
   flex: none;
   width: 34px;
   font-size: 0.57rem;
-  font-weight: 800;
+  font-weight: 500;
   letter-spacing: 0.13em;
   text-transform: uppercase;
   color: #93714b;
@@ -1747,7 +1762,7 @@ kbd {
 .bd-score {
   font-family: var(--display);
   font-size: 1.08rem;
-  font-weight: 620;
+  font-weight: 500;
   color: #17271f;
   font-variant-numeric: tabular-nums;
 }
@@ -1890,7 +1905,7 @@ kbd {
 .field legend {
   padding: 0;
   font-size: 0.7rem;
-  font-weight: 800;
+  font-weight: 500;
   letter-spacing: 0.15em;
   text-transform: uppercase;
   color: #2e3f36;
@@ -1976,7 +1991,7 @@ kbd {
   background: transparent;
   color: #394a40;
   font-size: 0.69rem;
-  font-weight: 800;
+  font-weight: 500;
   letter-spacing: 0.12em;
   text-transform: uppercase;
   cursor: pointer;
@@ -2072,7 +2087,7 @@ kbd {
 
 .how-list em {
   font-style: normal;
-  font-weight: 700;
+  font-weight: 500;
   color: #22382d;
 }
 
@@ -2085,7 +2100,7 @@ kbd {
   padding: 15px 0 0;
   border-top: 1px solid rgba(24, 41, 32, 0.17);
   font-size: 0.74rem;
-  font-weight: 600;
+  font-weight: 500;
   color: #536057;
 }
 
@@ -2377,8 +2392,9 @@ kbd {
   }
 
   .stat dt {
-    font-size: 0.5rem;
-    letter-spacing: 0.13em;
+    font-family: var(--cozy);
+    font-size: 0.56rem;
+    letter-spacing: 0.02em;
   }
 
   .stat dd {

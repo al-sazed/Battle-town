@@ -39,12 +39,84 @@ export const BALL = {
   hookAcceleration: 0.155,
 } as const;
 
+export const BUMPER = {
+  /** Horizontal half-thickness of each oak bumper rail (metres). */
+  halfWidth: 0.045,
+  /** Height of the rail body above the lane surface. */
+  height: 0.18,
+  /** Reflection radius for the aim guide (ball-centre limit). */
+  ballLimitX: LANE.halfWidth - 0.108,
+} as const;
+
+/** Three lanes side by side: index 0 = left, 1 = centre, 2 = right. */
+export const LANE_SPAN = {
+  count: 3,
+  /** Centre-to-centre distance between neighbouring lanes (one lane plus its gutters). */
+  step: LANE.halfWidth * 2 + LANE.gutterWidth,
+  /** World X centre of a lane index. */
+  centerX(index: number): number {
+    return (index - 1) * LANE_SPAN.step;
+  },
+  /** Ball centre limit at the bumper's inner face for a given lane. */
+  ballLimitX(index: number): number {
+    return LANE_SPAN.centerX(index) + BUMPER.ballLimitX;
+  },
+  /** Outermost kickback wall of a lane. */
+  outerWallX(index: number): number {
+    return LANE_SPAN.centerX(index) + LANE.outerWallX;
+  },
+} as const;
+
 export const AIM = {
-  /** Maximum lateral offset at the headpin, in metres. */
+  /** Maximum lateral offset at the headpin with open gutters, in metres. */
   limit: 0.66,
+  /** Wider aim range with bumper rails, for genuine one- and multi-rail bank shots. */
+  bankLimit: 2.3,
   step: 0.022,
   hookStep: 0.2,
 } as const;
+
+/** Swing timings in seconds from the start of the backswing. */
+export const SWING = {
+  backEnd: 0.30,
+  topEnd: 0.34,
+  sweetStart: 0.63,
+  sweetEnd: 0.73,
+  autoEnd: 0.86,
+  /** Ball leaves the hand near the bottom of the downswing. */
+  releaseT: 0.68,
+  followEnd: 1.02,
+} as const;
+
+/** Where the ball is let go on the approach (shared by the guide, hand-off and physics). */
+export const RELEASE = {
+  z: 0.95,
+  y: BALL.radius + 0.03,
+  x: 0.06,
+  /** The hand drifts sideways with the aim line. */
+  aimShiftX: 0.055,
+} as const;
+
+/** Power (0.18–1) implied by the moment the ball is released. */
+export function swingPower(t: number): number {
+  if (t <= SWING.topEnd) return BALL.minPower;
+  if (t < SWING.sweetStart) {
+    const u = Math.max(0, Math.min(1, (t - SWING.topEnd) / (SWING.sweetStart - SWING.topEnd)));
+    const s = u * u * (3 - 2 * u);
+    return 0.42 + 0.58 * s;
+  }
+  if (t <= SWING.sweetEnd) return 1;
+  const u = Math.max(0, Math.min(1, (t - SWING.sweetEnd) / (SWING.autoEnd - SWING.sweetEnd)));
+  const s = u * u * (3 - 2 * u);
+  return 1 - 0.54 * s;
+}
+
+/** Late releases drag across the body (negative = left for a right-hander), in metres. */
+export function swingPull(t: number): number {
+  if (t <= SWING.sweetEnd) return 0;
+  const u = Math.max(0, Math.min(1, (t - SWING.sweetEnd) / (SWING.autoEnd - SWING.sweetEnd)));
+  return -0.22 * (u * u * (3 - 2 * u));
+}
 
 export interface PinHome {
   num: number;

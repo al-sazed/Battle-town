@@ -1,8 +1,10 @@
 import '@fontsource-variable/fraunces/full.css';
 import '@fontsource-variable/fraunces/full-italic.css';
-import '@fontsource-variable/karla/index.css';
+import '@fontsource/dm-mono/400.css';
+import '@fontsource/dm-mono/500.css';
 import './styles.css';
 import { BowlingApp } from './BowlingApp';
+import { preloadHands } from './render/PlayerHands';
 
 /**
  * The alley sign and posters are painted last, that is, once the variable
@@ -14,7 +16,8 @@ async function warmFonts(): Promise<void> {
   const jobs = [
     document.fonts.load('600 136px "Fraunces Variable"'),
     document.fonts.load('italic 500 136px "Fraunces Variable"'),
-    document.fonts.load('600 24px "Karla Variable"'),
+    document.fonts.load('400 24px "DM Mono"'),
+    document.fonts.load('500 24px "DM Mono"'),
   ].map((job) => job.catch(() => [] as FontFace[]));
 
   const ready = Promise.all(jobs)
@@ -29,7 +32,7 @@ async function warmFonts(): Promise<void> {
 async function boot(): Promise<void> {
   const status = document.getElementById('boot-status');
   try {
-    await warmFonts();
+    await Promise.all([warmFonts(), preloadHands()]);
     if (status) status.textContent = 'Racking the pins…';
     // Let the browser paint the boot card before the scene builds.
     await new Promise<void>((resolve) => {
@@ -43,6 +46,7 @@ async function boot(): Promise<void> {
       (window as unknown as Record<string, unknown>).__hearthLanes = app;
     }
   } catch (err) {
+    console.error('Hearth Lanes scene init failed:', err);
     const message = err instanceof Error ? err.message : String(err);
     BowlingApp.showFatal(
       `The alley could not be built (${message}). Try a current browser with WebGL and hardware acceleration enabled.`,

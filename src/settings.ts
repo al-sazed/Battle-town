@@ -10,6 +10,10 @@ export interface Settings {
   quality: Quality;
   /** Aim / drag multiplier, 0.5–1.8. */
   sensitivity: number;
+  /** True = physical oak bumper rails (bank shots); false = open gutters. */
+  rails: boolean;
+  /** Subtle velocity-driven motion blur on fast swings and rolls. */
+  motionBlur: boolean;
 }
 
 const SETTINGS_KEY = 'hearth-lanes-settings-v1';
@@ -42,11 +46,14 @@ export function detectQuality(): Quality {
 }
 
 export function defaultSettings(): Settings {
+  const quality = detectQuality();
   return {
     master: 0.8,
     sfx: 0.85,
-    quality: detectQuality(),
+    quality,
     sensitivity: 1,
+    rails: true,
+    motionBlur: quality === 'high',
   };
 }
 
@@ -73,6 +80,8 @@ export function loadSettings(): Settings {
       sfx: clamp(finiteNumber(parsed.sfx, defaults.sfx), 0, 1),
       quality,
       sensitivity: clamp(finiteNumber(parsed.sensitivity, defaults.sensitivity), 0.5, 1.8),
+      rails: typeof parsed.rails === 'boolean' ? parsed.rails : defaults.rails,
+      motionBlur: typeof parsed.motionBlur === 'boolean' ? parsed.motionBlur : defaults.motionBlur,
     };
   } catch {
     return defaults;
