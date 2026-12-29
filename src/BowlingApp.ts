@@ -47,7 +47,7 @@ interface Dom {
   hud: HTMLDivElement;
   hudFrame: HTMLElement;
     hudBall: HTMLElement;
-    hudLane: HTMLElement;
+    hudLane: HTMLElement | null;
     hudScore: HTMLElement;
   hudBest: HTMLElement;
   btnPause: HTMLButtonElement;
@@ -55,7 +55,7 @@ interface Dom {
   toast: HTMLDivElement;
   toastKicker: HTMLParagraphElement;
     toastTitle: HTMLParagraphElement;
-    throwConsole: HTMLElement;
+    throwConsole: HTMLElement | null;
     aimRuler: HTMLDivElement;
   aimMarker: HTMLSpanElement;
   aimValue: HTMLElement;
@@ -111,7 +111,7 @@ interface Dom {
   qualityButtons: HTMLButtonElement[];
   qualityNote: HTMLParagraphElement;
   railsButtons: HTMLButtonElement[];
-  railsNote: HTMLParagraphElement;
+    railsNote: HTMLParagraphElement | null;
   blurButtons: HTMLButtonElement[];
   fatal: HTMLDivElement;
   srStatus: HTMLDivElement;
@@ -137,15 +137,14 @@ function queryDom(): Dom {
     hud: req<HTMLDivElement>('hud'),
     hudFrame: req('hud-frame'),
     hudBall: req('hud-ball'),
-    hudLane: req('hud-lane'),
+    hudLane: document.getElementById('hud-lane'),
     hudScore: req('hud-score'),
     hudBest: req('hud-best'),
     btnPause: req<HTMLButtonElement>('btn-pause'),
     scorecard: req<HTMLDivElement>('scorecard'),
     toast: req<HTMLDivElement>('toast'),
     toastKicker: req<HTMLParagraphElement>('toast-kicker'),
-    toastTitle: req<HTMLParagraphElement>('toast-title'),
-    throwConsole: req<HTMLElement>('throw-console'),
+    throwConsole: document.getElementById('throw-console'),
     aimRuler: req<HTMLDivElement>('aim-ruler'),
     aimMarker: req<HTMLSpanElement>('aim-marker'),
     aimValue: req('aim-value'),
@@ -201,7 +200,7 @@ function queryDom(): Dom {
     qualityButtons: Array.from(document.querySelectorAll<HTMLButtonElement>('#quality-group .segmented-btn')),
     qualityNote: req<HTMLParagraphElement>('quality-note'),
     railsButtons: Array.from(document.querySelectorAll<HTMLButtonElement>('#rails-group .segmented-btn')),
-    railsNote: req<HTMLParagraphElement>('rails-note'),
+    railsNote: document.getElementById('rails-note'),
     blurButtons: Array.from(document.querySelectorAll<HTMLButtonElement>('#blur-group .segmented-btn')),
     fatal: req<HTMLDivElement>('fatal'),
     srStatus: req<HTMLDivElement>('sr-status'),
@@ -781,8 +780,10 @@ export class BowlingApp {
       this.el.powerValue.textContent = 'Frame complete';
     }
 
-    this.el.throwConsole.classList.toggle('is-swinging', this.phase === 'swing');
-    this.el.throwConsole.classList.toggle('is-aiming', this.phase === 'aim');
+    if (this.el.throwConsole) {
+      this.el.throwConsole.classList.toggle('is-swinging', this.phase === 'swing');
+      this.el.throwConsole.classList.toggle('is-aiming', this.phase === 'aim');
+    }
   }
 
   private updateBowlButton(): void {
@@ -1154,7 +1155,7 @@ export class BowlingApp {
   private updateHud(view?: ScoreView): void {
     const v = view ?? this.game.score();
     this.el.hudFrame.textContent = String(this.game.currentFrame + 1);
-    this.el.hudLane.textContent = String(this.activeLane + 1);
+    if (this.el.hudLane) this.el.hudLane.textContent = `Lane ${this.activeLane + 1}`;
     this.el.hudBall.textContent = String(Math.min(this.game.ballInFrame, 3));
     this.el.hudScore.textContent = String(v.provisionalTotal);
     this.el.hudBest.textContent = this.best === null ? '—' : String(this.best);
@@ -1237,7 +1238,7 @@ export class BowlingApp {
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-checked', String(active));
     }
-    this.el.railsNote.textContent = rails
+    if (this.el.railsNote) this.el.railsNote.textContent = rails
       ? 'Oak bumper rails guard both gutters. The guide reflects off them, and bank shots are real physics.'
       : 'Open gutters: a wide ball drops in and out of play. The classic purist lane.';
   }
