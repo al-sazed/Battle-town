@@ -29,11 +29,11 @@ const LEFT_HAND_ROLL = new THREE.Quaternion(0.6791, -0.4654, 0.4882, -0.2897).no
 
 /** Right hand in the ball: thumb + middle + ring sit in the holes, index and pinky wrap. */
 const GRIP_POSE: HandPoseSpec = {
-  index: { mc: 2, p1: 18, p2: 18, p3: 12, spread: 8 },
-  middle: { mc: 4, p1: 22, p2: 24, p3: 16 },
-  ring: { mc: 4, p1: 24, p2: 26, p3: 16 },
-  pinky: { mc: 2, p1: 22, p2: 22, p3: 14, spread: 10 },
-  thumb: { mc: [-10, 0, -10], p1: [0, 0, 0], p2: [0, 0, -10] },
+  index: { mc: 3, p1: 23, p2: 29, p3: 19, spread: 7 },
+  middle: { mc: 5, p1: 27, p2: 34, p3: 22 },
+  ring: { mc: 5, p1: 29, p2: 36, p3: 23 },
+  pinky: { mc: 3, p1: 29, p2: 33, p3: 21, spread: 9 },
+  thumb: { mc: [-13, 7, -11], p1: [0, 0, 0], p2: [0, 0, -8] },
 };
 
 /** Released hand: fingers relax open and fan out. */
@@ -158,7 +158,7 @@ export class PlayerHands {
     roll.position.set(wristX * 0.85, 0.425, wristZ);
     roll.rotation.z = skin.rotation.z;
 
-    const sleeveGeo = new THREE.CylinderGeometry(0.074, 0.061, 0.62, 16, 1, true);
+    const sleeveGeo = new THREE.CylinderGeometry(0.074, 0.061, 0.62, 16, 1, false);
     const sleeve = new THREE.Mesh(sleeveGeo, this.sleeveMat);
     sleeve.position.set(wristX * 0.76, 0.74, wristZ);
     sleeve.rotation.z = skin.rotation.z;
@@ -174,9 +174,9 @@ export class PlayerHands {
   private computeHoles(): void {
     this.holes.length = 0;
     const defs: Array<{ joint: 'thumb-tip' | 'middle-finger-tip' | 'ring-finger-tip'; radius: number }> = [
-      { joint: 'thumb-tip', radius: 0.021 },
-      { joint: 'middle-finger-tip', radius: 0.0185 },
-      { joint: 'ring-finger-tip', radius: 0.0185 },
+      { joint: 'thumb-tip', radius: 0.0105 },
+      { joint: 'middle-finger-tip', radius: 0.0088 },
+      { joint: 'ring-finger-tip', radius: 0.0088 },
     ];
     for (const def of defs) {
       const tip = this.right.jointLocal(def.joint, new THREE.Vector3());
@@ -206,7 +206,7 @@ export class PlayerHands {
   /** Left hand cradling the underside of the ball at address. */
   setLeftHeld(ballPos: THREE.Vector3, ballQuat: THREE.Quaternion, blend = 0): void {
     this.left.root.quaternion.copy(ballQuat).multiply(LEFT_HAND_ROLL);
-    this.tmpVec.copy(LEFT_BALL_CENTER).applyQuaternion(ballQuat);
+    this.tmpVec.copy(LEFT_BALL_CENTER).applyQuaternion(this.left.root.quaternion);
     this.left.root.position.copy(ballPos).sub(this.tmpVec);
     this.left.applyPose(blend > 0 ? blendPoseSpec(GRIP_POSE, BALANCE_POSE, blend) : GRIP_POSE);
   }
@@ -219,7 +219,7 @@ export class PlayerHands {
     outQuat: THREE.Quaternion,
   ): void {
     outQuat.copy(ballQuat).multiply(LEFT_HAND_ROLL);
-    outPos.copy(LEFT_BALL_CENTER).applyQuaternion(ballQuat).sub(ballPos).multiplyScalar(-1);
+    outPos.copy(LEFT_BALL_CENTER).applyQuaternion(outQuat).sub(ballPos).multiplyScalar(-1);
   }
 
   /** Place the left hand directly, blending between the ball grip (0) and balance pose (1). */

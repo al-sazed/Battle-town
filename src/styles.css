@@ -2783,3 +2783,94 @@ kbd {
   }
 }
 
+/* Gameplay refinement: compact stats, centred throw action, fading hints. */
+.hud-top { gap: 9px; }
+.hud-stats .stat { min-height: 33px; gap: 6px; padding: 5px 11px 4px; }
+.hud-stats .stat dd { font-size: 1.12rem; }
+.hud-stats .stat--score dd { font-size: 1.42rem; }
+.stat--challenge {
+  display: flex; flex-direction: column; justify-content: center; gap: 3px; min-width: 112px;
+}
+.stat--challenge dd {
+  overflow: hidden; max-width: 155px; font-family: var(--sans); font-size: 0.66rem;
+  font-weight: 600; color: var(--amber-bright); text-overflow: ellipsis; white-space: nowrap;
+}
+.throw-console {
+  display: grid;
+  grid-template-columns: minmax(132px, 0.78fr) minmax(250px, 1.7fr) minmax(132px, 0.78fr);
+  align-items: center; width: min(790px, calc(100% - 2 * var(--pad))); gap: 0; padding: 8px 10px;
+}
+.throw-console .console-divider { display: none; }
+.throw-console .console-block { padding: 0 12px; }
+.throw-console .console-block--aim { grid-column: 1; grid-row: 1; }
+.throw-console .console-block--power { grid-column: 2; grid-row: 1; }
+.throw-console .console-block--hook { grid-column: 3; grid-row: 1; }
+.throw-console .console-head { margin-bottom: 5px; }
+.throw-console .console-block--aim .console-head,
+.throw-console .console-block--hook .console-head {
+  align-items: flex-start; flex-direction: column; gap: 2px;
+}
+.throw-console .power-row { align-items: stretch; flex-direction: column; gap: 6px; }
+.throw-console .power-meter { width: 100%; height: 17px; flex: none; }
+.throw-console .power-ticks { inset: 4px 0; }
+.throw-console .power-fill { top: 4px; bottom: 4px; }
+.throw-console .power-knob { height: 20px; }
+.throw-console .bowl-btn {
+  width: 100%; min-width: 0; min-height: 54px; align-items: center;
+  padding: 8px 10px; text-align: center;
+}
+.throw-console .bowl-btn-main { font-size: 1rem; font-weight: 650; }
+.throw-console .step-btn { width: 28px; height: 28px; }
+.throw-console .step-btn--sm { width: 25px; height: 25px; }
+.hud.has-thrown .console-hint {
+  max-height: 0; margin-top: 0; opacity: 0; overflow: hidden;
+  transition: opacity 0.45s ease, max-height 0.45s ease, margin 0.45s ease;
+}
+.hud.has-thrown kbd {
+  opacity: 0;
+  transition: opacity 0.45s ease;
+}
+@media (max-width: 1080px) {
+  .stat--challenge { min-width: 100px; }
+  .stat--challenge dd { font-size: 0.6rem; }
+}
+@media (max-width: 780px) {
+  .hud-top { gap: 6px; }
+  .hud-stats .stat { min-height: 31px; padding: 5px 7px 4px; }
+  .hud-stats .stat dt { font-size: 0.46rem; letter-spacing: 0.1em; }
+  .hud-stats .stat dd { font-size: 0.98rem; }
+  .hud-stats .stat--score dd { font-size: 1.2rem; }
+  .hud-stats .stat--best { display: none; }
+  .stat--challenge { min-width: 0; }
+  .stat--challenge dd { max-width: 92px; font-size: 0.53rem; }
+  .throw-console {
+    bottom: calc(9px + env(safe-area-inset-bottom));
+    grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.3fr) minmax(0, 0.95fr);
+    width: calc(100% - 16px); gap: 7px; padding: 8px;
+  }
+  .throw-console .console-block { min-width: 0; padding: 0 !important; }
+  .throw-console .console-head {
+    align-items: flex-start; flex-direction: column; gap: 2px; margin-bottom: 4px;
+  }
+  .throw-console .console-label { font-size: 0.48rem; letter-spacing: 0.12em; }
+  .throw-console .console-value { max-width: 100%; font-size: 0.66rem; }
+  .throw-console .aim-row, .throw-console .hook-row { gap: 3px; }
+  .throw-console .aim-ruler { min-width: 12px; height: 27px; }
+  .throw-console .step-btn, .throw-console .step-btn--sm { width: 25px; height: 25px; }
+  .throw-console .hook-dots { gap: 3px; }
+  .throw-console .hook-dots i { width: 6px; height: 6px; }
+  .throw-console .power-row { gap: 5px; }
+  .throw-console .bowl-btn { min-height: 49px; padding: 6px 3px; }
+  .throw-console .bowl-btn-main { font-size: 0.78rem; }
+  .throw-console .bowl-btn-sub { font-size: 0.48rem; white-space: nowrap; }
+  .throw-console .console-hint { display: none; }
+}
+@media (max-width: 370px) {
+  .hud-stats .stat { padding-left: 5px; padding-right: 5px; }
+  .stat--challenge dd { max-width: 76px; font-size: 0.48rem; }
+  .throw-console {
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.2fr) minmax(0, 0.9fr);
+    gap: 5px; padding: 7px 6px;
+  }
+  .throw-console .bowl-btn-sub { display: none; }
+}

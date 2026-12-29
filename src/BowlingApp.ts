@@ -24,6 +24,7 @@ const SWEEP_RACK_AT = 0.82;
 const AIM_KEY_RATE = 0.46;
 const AIM_HOLD_DELAY = 0.2;
 const AIM_GUTTER_RISK = 0.4;
+const HOUSE_TARGET_SCORE = 180;
 
 // Starting aim: the right pocket between the headpin and the 3-pin.
 const START_AIM = 0.066;
@@ -50,6 +51,7 @@ interface Dom {
     hudLane: HTMLElement | null;
     hudScore: HTMLElement;
   hudBest: HTMLElement;
+  hudChallenge: HTMLElement;
   btnPause: HTMLButtonElement;
   scorecard: HTMLDivElement;
   toast: HTMLDivElement;
@@ -140,6 +142,7 @@ function queryDom(): Dom {
     hudLane: document.getElementById('hud-lane'),
     hudScore: req('hud-score'),
     hudBest: req('hud-best'),
+    hudChallenge: req('hud-challenge'),
     btnPause: req<HTMLButtonElement>('btn-pause'),
     scorecard: req<HTMLDivElement>('scorecard'),
     toast: req<HTMLDivElement>('toast'),
@@ -267,6 +270,8 @@ export class BowlingApp {
   private settings: Settings;
   private best: number | null;
   private game = new BowlingGame();
+  private readonly lanesHit = new Set<number>();
+  private comboStreak = 0;
 
   private mode: Mode = 'boot';
   private phase: Phase = 'aim';
@@ -473,8 +478,8 @@ export class BowlingApp {
     const ballDownfield = ball.position.z < LANE.deckEndZ + 0.08;
     const quiet = this.ph.isQuiet(0.13);
     const atPit = ball.position.z < LANE.pitEndZ + 0.15;
-    const settled = ballDownfield && quiet && speed < 0.35;
-    if (atPit || settled || (ballDownfield && inGutter) || this.rollElapsed > 5.5) {
+    const settled = quiet && speed < 0.35 && (ballDownfield || this.rollElapsed > 0.55);
+    if ((atPit && quiet) || settled || (ballDownfield && inGutter && quiet) || this.rollElapsed > 8) {
       this.finishRoll();
     }
     this.dirty = true;
@@ -569,11 +574,32 @@ export class BowlingApp {
 
   private readonly handleImpact = (event: ImpactEvent): void => {
     this.audio.impact(event.kind, event.strength);
+    if (event.kind === 'ball-pin' || event.kind === 'pin-pin') {
+      this.scene.pulseImpact(Math.min(1, event.strength / 7));
+    }
   };
+
+  /** Keep all three physical racks and their visual instances on the same turn. */
+  private syncAllLaneRacks(): void {
+    const standing = this.ph.pins
+      .filter((pin) => pin.active && pin.standing)
+      .map((pin) => pin.num);
+    const quats = new Float32Array(PIN.count * 4);
+
+    for (let lane = 0; lane < this.physics.length; lane++) {
+      const world = this.physics[lane];
+      if (lane !== this.activeLane) {
+        world.rackAllPins();
+        world.removeStandingPinsExcept(standing);
+      }
+      world.getPinQuaternions(quats);
+      this.scene.syncPins(world.pins, lane, quats);
+    }
+  }
 
   private syncScenePins(): void {
     this.ph.getPinQuaternions(this.quatBuffer);
-    this.scene.syncPins(this.ph.pins, this.quatBuffer, this.activeLane);
+    this.scene.syncPins(this.ph.pins, this.activeLane, this.quatBuffer);
   }
 
   private syncSceneBall(): void {
@@ -731,6 +757,7 @@ export class BowlingApp {
     this.preRollAvailable = this.game.pinsAvailable;
     this.rollElapsed = 0;
 
+    this.el.hud.classList.add('has-thrown');
     this.el.hud.classList.add('is-busy');
     this.scene.setAim(false, this.aim);
     this.ph.launchBall(speed, targetX, this.hook, {
@@ -841,6 +868,22 @@ export class BowlingApp {
     const isStrike = isStrikeDelivery(frameIndex, priorRolls, knocked);
     const isSpare = !isStrike && knocked > 0 && knocked === available;
 
+    if (knocked > 0) this.lanesHit.add(this.activeLane);
+    this.comboStreak = isStrike || isSpare ? this.comboStreak + 1 : 0;
+
+    const standingPins = this.ph.pins.filter((pin) => pin.active && pin.standing);
+    const isSplit =
+      !isStrike &&
+      !isSpare &&
+      knocked > 0 &&
+      !standingPins.some((pin) => pin.num === 1) &&
+      standingPins.length >= 2 &&
+      standingPins.some((pin, index) =>
+        standingPins.slice(index + 1).some((other) =>
+          Math.hypot(pin.x - other.x, pin.z - other.z) > 0.43,
+        ),
+      );
+
     const frameRolls = this.game.frames[frameIndex].rolls;
     const frameClosedOpen =
       frameIndex < 9 && frameRolls.length === 2 && frameRolls[0] + frameRolls[1] < 10;
@@ -871,9 +914,17 @@ export class BowlingApp {
 
     this.updateHud(view);
 
-    const kicker = `Frame ${frameIndex + 1} · Ball ${ballInFrame}`;
+    const laneBonus = this.lanesHit.size === this.physics.length;
+    const kicker = laneBonus
+      ? `Frame ${frameIndex + 1} · Ball ${ballInFrame} · 3-lane target`
+      : `Frame ${frameIndex + 1} · Ball ${ballInFrame}`;
     if (isStrike) {
-      this.showToast(kicker, 'Strike!', false, 2100);
+      this.showToast(
+        kicker,
+        this.comboStreak > 1 ? `Strike! · ${this.comboStreak}× streak` : 'Strike!',
+        false,
+        2100,
+      );
       this.audio.playCelebration('strike');
     } else if (isSpare) {
       // In the tenth, a spare after a first-ball strike uses the last two rolls.
@@ -881,8 +932,20 @@ export class BowlingApp {
         frameRolls.length >= 3 && frameRolls[0] === 10
           ? [frameRolls[1], frameRolls[2]]
           : [frameRolls[0], frameRolls[1]];
-      this.showToast(`Frame ${frameIndex + 1} · ${pair[0]} + ${pair[1]}`, 'Spare!', false, 2100);
+      this.showToast(
+        `Frame ${frameIndex + 1} · ${pair[0]} + ${pair[1]}`,
+        this.comboStreak > 1 ? `Spare! · ${this.comboStreak}× streak` : 'Spare!',
+        false,
+        2100,
+      );
       this.audio.playCelebration('spare');
+    } else if (isSplit) {
+      this.showToast(
+        `${kicker} · Pins ${standingPins.map((pin) => pin.num).join(', ')}`,
+        'Split!',
+        false,
+        2100,
+      );
     } else if (inGutter && knocked === 0) {
       this.showToast(kicker, 'Gutter ball.', true, 1600);
       this.audio.playGutter();
@@ -933,6 +996,7 @@ export class BowlingApp {
     this.hook = 0;
 
     this.ph.resetBall();
+    this.syncAllLaneRacks();
     this.scene.endReturn(this.aim);
 
     this.el.hud.classList.remove('is-busy');
@@ -977,7 +1041,7 @@ export class BowlingApp {
     this.el.canvas.style.filter = '';
 
     const view = this.game.score();
-    const finalScore = view.total;
+    const finalScore = view.total * (this.lanesHit.size === this.physics.length ? 2 : 1);
     const previousBest = this.best;
     const newBest = previousBest === null || finalScore > previousBest;
     if (newBest) {
@@ -996,7 +1060,13 @@ export class BowlingApp {
     const pins = view.frames.flatMap((f) => f.rolls).reduce((sum, n) => sum + n, 0);
     this.el.resultPins.textContent = String(pins);
 
-    this.el.resultTagline.textContent = resultTagline(finalScore);
+    const bonusNote = this.lanesHit.size === this.physics.length
+      ? 'Three-lane bonus applied: your ten-pin score is doubled. '
+      : '';
+    const targetNote = finalScore >= HOUSE_TARGET_SCORE
+      ? `House target ${HOUSE_TARGET_SCORE} reached. `
+      : `House target ${HOUSE_TARGET_SCORE} · ${HOUSE_TARGET_SCORE - finalScore} points short. `;
+    this.el.resultTagline.textContent = `${bonusNote}${targetNote}${resultTagline(finalScore)}`;
     this.el.resultBestLine.classList.toggle('is-new', newBest);
     if (previousBest === null) {
       this.el.resultBestLine.textContent = 'First card on the house board — a mark to beat.';
@@ -1048,11 +1118,9 @@ export class BowlingApp {
     for (const world of this.physics) world.setRails(this.settings.rails);
     for (const world of this.physics) world.resetBall();
     for (const world of this.physics) world.rackAllPins();
-    for (let li = 0; li < this.physics.length; li++) {
-      this.scene.syncPins(this.physics[li].pins, this.physics[li].getPinQuaternions(new Float32Array(PIN.count * 4)), li);
-    }
     this.activeLane = 1;
     this.scene.setActiveLane(1);
+    this.syncAllLaneRacks();
     this.syncSceneBall();
     this.scene.setBallVisible(true);
 
@@ -1070,6 +1138,9 @@ export class BowlingApp {
     this.audio.stopRoll();
     this.clearAimInput();
     this.hideToast();
+    this.lanesHit.clear();
+    this.comboStreak = 0;
+    this.el.hud.classList.remove('has-thrown');
 
     this.game = new BowlingGame();
     this.mode = 'playing';
@@ -1096,7 +1167,7 @@ export class BowlingApp {
     for (const world of this.physics) world.rackAllPins();
     this.scene.setFirstPerson(true);
     this.scene.setSweep(null);
-    this.syncScenePins();
+    this.syncAllLaneRacks();
     this.scene.holdAtAddress(this.aim, true);
     this.scene.setAim(true, this.aim, this.hook, this.isGutterRisk());
     this.syncOverlays();
@@ -1157,8 +1228,11 @@ export class BowlingApp {
     this.el.hudFrame.textContent = String(this.game.currentFrame + 1);
     if (this.el.hudLane) this.el.hudLane.textContent = `Lane ${this.activeLane + 1}`;
     this.el.hudBall.textContent = String(Math.min(this.game.ballInFrame, 3));
-    this.el.hudScore.textContent = String(v.provisionalTotal);
+    const laneBonus = this.lanesHit.size === this.physics.length;
+    this.el.hudScore.textContent = String(v.provisionalTotal * (laneBonus ? 2 : 1));
     this.el.hudBest.textContent = this.best === null ? '—' : String(this.best);
+    this.el.hudChallenge.textContent =
+      `${this.lanesHit.size}/3 lanes · combo ${this.comboStreak}${laneBonus ? ' · 2× score' : ''}`;
     const settled = this.phase === 'sweeping' || this.phase === 'returning' || this.phase === 'ending';
     const highlight = settled || this.game.gameOver ? null : this.game.currentFrame;
     renderScorecard(this.el.scorecard, v, highlight);
