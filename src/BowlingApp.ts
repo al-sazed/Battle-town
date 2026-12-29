@@ -1692,6 +1692,12 @@ export class BowlingApp {
 
   private readonly onKeyDown = (e: KeyboardEvent): void => {
     if (e.defaultPrevented) return;
+    if (e.code === 'F8') {
+      e.preventDefault();
+      this.scene.toggleHandsDebug();
+      this.dirty = true;
+      return;
+    }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
 
     if (this.activeDrawer) {
