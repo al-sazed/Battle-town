@@ -1,4 +1,4 @@
-<img width="1364" height="766" alt="image" src="https://github.com/user-attachments/assets/2a2e208d-fbfb-409c-93dd-b2d06ebaacd3" /># Hearth Lanes
+# Hearth Lanes
 
 A quiet, cozy evening of ten-pin bowling. One lane, ten pins, warm maple, amber lamps and a little late-night hush — built as a real, physically simulated game rather than a scripted animation. You bowl from the bowler's own eyes, rigged hands cradling a house ball through a real backswing.
 
