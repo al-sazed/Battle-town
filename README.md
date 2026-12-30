@@ -1,4 +1,4 @@
-# Hearth Lanes
+<img width="1364" height="766" alt="image" src="https://github.com/user-attachments/assets/2a2e208d-fbfb-409c-93dd-b2d06ebaacd3" /># Hearth Lanes
 
 A quiet, cozy evening of ten-pin bowling. One lane, ten pins, warm maple, amber lamps and a little late-night hush — built as a real, physically simulated game rather than a scripted animation. You bowl from the bowler's own eyes, rigged hands cradling a house ball through a real backswing.
 
@@ -6,6 +6,11 @@ A quiet, cozy evening of ten-pin bowling. One lane, ten pins, warm maple, amber 
 - **First-person bowling:** anatomically rigged hands (MIT-licensed WebXR hand models) hold the ball through prep, backswing, release and follow-through, at eye level
 - **Almost no external art or audio:** the only shipped assets are the two hand models (plus their license); every texture, sign, poster, sound and score is generated at runtime
 - **Real ten-pin rules:** strikes, spares, open frames, bonus rolls and a correct tenth frame, verified by unit tests
+
+## Playable Link
+
+https://hearth-lanes-bowling.netlify.app/
+---
 
 ## Run it
 
